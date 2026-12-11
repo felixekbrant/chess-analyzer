@@ -201,7 +201,14 @@ export function puzzleId(m: Pick<MoveAnalysis, 'fenBefore' | 'uci'>) {
 export async function upsertPuzzlesFromAnalysis(game: StoredGame, analysis: GameAnalysis) {
   if (!game.userColor) return;
   const now = Date.now();
-  for (const m of puzzleMoves(analysis, game.userColor)) {
+  const mistakes = puzzleMoves(analysis, game.userColor);
+  // A better search can show that a move wasn't a mistake after all: its puzzle goes, unless you've
+  // already done it (that stays in your history) or it also comes from another game.
+  const ids = new Set(mistakes.map(puzzleId));
+  const others = analysis.moves.filter((m) => m.color === game.userColor).map(puzzleId).filter((id) => !ids.has(id));
+  const gone = (await db.puzzles.bulkGet(others)).filter((p) => p && !p.lastResult && p.gameIds.every((id) => id === game.id));
+  if (gone.length) await db.puzzles.bulkDelete(gone.map((p) => p!.id));
+  for (const m of mistakes) {
     const id = puzzleId(m);
     const existing = await db.puzzles.get(id);
     const base = {

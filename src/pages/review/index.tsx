@@ -61,6 +61,7 @@ function ReviewInner({ game, analysis, initialPly, keyMoments }: { game: StoredG
   // Opening a game that hasn't been analysed yet puts it at the front of the queue.
   useEffect(() => {
     if (!analysis && game.analysisStatus !== 'done') analysisQueue.prioritize(game.id);
+    else if (analysis && !analysis.checked) analysisQueue.checkSoon(game.id);
   }, [game.id, game.analysisStatus, analysis]);
 
   // Links with ?ply= (from insights, puzzles…) jump straight to that move.

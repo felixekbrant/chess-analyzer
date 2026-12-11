@@ -15,13 +15,15 @@ import { EvalBar } from '../components/EvalBar';
 import { usePgn, useSettings } from '../hooks/useStores';
 import { useStableCallback } from '../hooks/useStableCallback';
 import { retire, type Grade } from '../lib/training/srs';
-import { winPercentFor } from '../lib/analysis/winprob';
+import { asGoodAs, betterLine, saveBetterLine } from '../lib/analysis/refine';
 import { PIECE_NAME, playUci, uciToSan } from '../lib/analysis/board';
 import { explainLine } from '../lib/analysis/lines';
 import { LineViewer } from '../components/LineViewer';
 import { parsePgn } from '../lib/pgn/parse';
 import { MOTIF_LABEL } from '../lib/insights/compute';
 import { feel, feelTone, WRONG_TINT } from '../lib/feedback';
+import { toast } from '../lib/toast';
+import { analysisQueue } from '../lib/engine/queue';
 import type { Color, Motif, Phase, Puzzle } from '../lib/types';
 import { SKILL_AREAS, SKILL_META, type SkillArea } from '../lib/insights/skills';
 import type { FocusStore } from '../lib/training/focus';
@@ -558,6 +560,45 @@ function PuzzleView({
   const engineFen = useMemo(() => (engine ? (playUci(engine.base, engine.moves).fens.at(-1) ?? engine.base) : undefined), [engine]);
   const live = useLiveEngine(engineFen, !!engine);
   useWarmEngine();
+  // As in a review: when the open engine, searching deeper than the game's analysis did, clearly finds
+  // a better move than the puzzle's answer, the answer is corrected (in the game's review too).
+  useEffect(() => {
+    const deeper = live.settled && live.result?.fen === puzzle.fen ? live.result : null;
+    const gameId = puzzle.gameIds.at(-1);
+    const ply = puzzle.plies.at(-1);
+    if (!deeper || !gameId || ply === undefined) return;
+    void (async () => {
+      const a = await db.analyses.get(gameId);
+      const m = a?.moves[ply];
+      const pv = a && m && m.uci === puzzle.playedUci ? betterLine(m, a.depth, deeper) : undefined;
+      if (!m || !pv || !(await saveBetterLine(gameId, ply, pv, deeper.depth))) return;
+      const now = uciToSan(m.fenBefore, pv[0]);
+      toast(
+        pv[0] === m.uci
+          ? `A deeper look (depth ${deeper.depth}) found that ${now}, your move in the game, was best after all. This puzzle is taken out.`
+          : `A deeper look (depth ${deeper.depth}) found ${now} better than ${m.bestSan}. The puzzle and the review now use it.`,
+        'success',
+      );
+    })();
+  }, [live.settled, live.result, puzzle.fen, puzzle.gameIds, puzzle.plies, puzzle.playedUci]);
+  // A puzzle from a game saved by an earlier version: its answer is checked first of all.
+  useEffect(() => {
+    const gameId = puzzle.gameIds.at(-1);
+    if (gameId) analysisQueue.checkSoon(gameId);
+  }, [puzzle.gameIds]);
+  // A corrected answer starts the puzzle from its first move again.
+  const answer = useRef(puzzle.solutionUci[0]);
+  useEffect(() => {
+    if (answer.current === puzzle.solutionUci[0]) return;
+    answer.current = puzzle.solutionUci[0];
+    if (state === 'solved' || state === 'revealed') return;
+    setFen(puzzle.fen);
+    setLastMove(setupMove);
+    setMarker(undefined);
+    setStep(0);
+    setState('solving');
+    setNote('');
+  }, [puzzle.solutionUci]);
   const game = useLiveQuery(async () => (puzzle.gameIds.length ? db.games.get(puzzle.gameIds[puzzle.gameIds.length - 1]) : undefined), [puzzle.id]);
   // The game's moves: for the opening's lead-up, and the moves before the position on large screens.
   const pgn = usePgn(game?.id);
@@ -686,13 +727,15 @@ function PuzzleView({
     setAttempt({ fen: after, uci });
     setState('checking');
     setNote('');
-    evaluateOnce(after, 14)
-      .then((e) => {
-        const color = puzzle.fen.split(' ')[1] as 'w' | 'b';
-        const win = e.lines[0] ? winPercentFor(e.lines[0].score, color) : 0;
-        // Another move that keeps the win is fine too, at any step of a longer puzzle (it then ends
-        // there), except in a mating puzzle, where the point is the mate.
-        if ((puzzle.solutionUci.length === 1 || puzzle.stake?.mate !== 'missed') && win >= puzzle.bestWin - 3) {
+    // Another move that keeps the win is fine too, at any step of a longer puzzle (it then ends
+    // there), except in a mating puzzle, where the point is the mate.
+    const othersCount = puzzle.solutionUci.length === 1 || puzzle.stake?.mate !== 'missed';
+    (othersCount
+      ? asGoodAs({ fen: fenRef.current, uci, bestUci: expected, promised: puzzle.bestWin, tolerance: 3 }, (f) => evaluateOnce(f, 14))
+      : Promise.resolve(false)
+    )
+      .then((good) => {
+        if (good) {
           setAttempt(null);
           if (step === 0) setFoundSan(c.history()[0]);
           apply(uci);

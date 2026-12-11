@@ -9,6 +9,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: '11 Dec 2026',
+    items: [
+      'The best move shown in reviews and puzzles is right again. When the phone paused the app in the middle of analysing a move (switching apps, locking the screen), the engine\'s first guess after a split second could be saved as the best move, sometimes one that loses material. Such a search is now done again. Games analysed before are checked once, quietly in the background, the game you open or the puzzle you are on first; a wrong best move is replaced, its puzzle follows, and a puzzle whose move turns out not to be a mistake is taken out.',
+      'With the engine open on a puzzle, a clearly better move than the saved answer now corrects the puzzle and the game\'s review, as it already did in reviews. It now works at the depth a phone reaches too.',
+      'A different move from the answer is judged against the answer searched the same way, so a good move is no longer turned down because the saved number was a little too hopeful.',
+    ],
+  },
+  {
     date: '25 Nov 2026',
     items: [
       'Promoting a pawn is no longer called brilliant just because the new queen can be taken. Giving it back to trade off pieces only risks the pawn, so it is marked as a good or best move. Your games already analysed are relabelled on their own, without running the analysis again.',

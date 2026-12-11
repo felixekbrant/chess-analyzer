@@ -44,6 +44,18 @@ One step per commit, following the workflow in `next-steps-2026-11-13.md` sectio
 3. **Exact answers where they exist.** Endgame tablebase in the review and in puzzles (7 pieces or
    fewer), and Lichess's saved evaluations for the stored best move where Lichess has a deeper one.
    Online only, cached, never slower on the phone. Ask first.
+   **Wrong saved best moves, fixed 11 Dec 2026** (the owner: the saved "best move" in reviews and
+   puzzles is often wrong, while the open engine is right). Not a depth problem: on 295 positions a
+   complete depth-14 search loses half a pawn in 3%, and the phone's live depth 18 would overrule 5,
+   3 rightly and 2 wrongly, so the deeper search stays declined. The fault was searches cut short:
+   the 4 s limit is clock time and runs on while a phone freezes the app, so a search could come
+   back after milliseconds, at depth 4 (13% of those moves lose half a pawn, the worst 7 pawns), and
+   was saved as complete. Now: such searches are redone (queue.ts `wasInterrupted`); games saved
+   before are checked once in the background at the same depth, the searches behind your mistakes
+   and the positions after them (recheck.ts); the open engine corrects puzzles as well as reviews,
+   at the depth a phone reaches; other moves in Retry and puzzles are compared with the best move
+   searched the same way (refine.ts `asGoodAs`); a puzzle whose move proves not to be a mistake goes.
+   Every search keeps the 4 s limit: one position took 16 minutes to reach depth 14 without it.
 4. **A real phone.** The owner checks a short list on their own phone (blurry status bar, install,
    offline, update notice).
 

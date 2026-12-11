@@ -75,7 +75,9 @@ export default function App() {
     // After any rebuild, fill in what older analyses lack (biggest advantage, for thrown games).
     void upgradeStoredAnalyses()
     .then(() => backfillPeakEval())
-    .then(() => backfillPuzzleStakes());
+    .then(() => backfillPuzzleStakes())
+    // Then check the best moves saved by earlier versions, once.
+    .then(() => analysisQueue.recheckStored());
     void oneTimeChanges();
     // Once there is something to lose, ask the browser not to clear it when space runs low.
     void db.games.count().then((n) => (n > 0 ? keepStorage() : undefined));

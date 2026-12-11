@@ -1,4 +1,6 @@
 import { ANALYSIS_MODEL_KEY, backfillPeakEval, markAnalysesStale, upgradeStoredAnalyses } from './analysis/upgrade';
+import { RECHECK_KEY } from './analysis/recheck';
+import { analysisQueue } from './engine/queue';
 import { backfillPuzzleStakes } from './training/puzzles';
 import { db, withoutPgn } from '../db/schema';
 import { buildSummary } from './insights/summary';
@@ -67,10 +69,12 @@ export async function importBackup(file: File): Promise<number> {
     await db.kv.bulkPut(kv);
     // The backup may hold analyses from an older model: check them all again.
     await db.kv.delete(ANALYSIS_MODEL_KEY);
+    await db.kv.delete(RECHECK_KEY);
   });
   void upgradeStoredAnalyses()
     .then(() => backfillPeakEval())
-    .then(() => backfillPuzzleStakes());
+    .then(() => backfillPuzzleStakes())
+    .then(() => analysisQueue.recheckStored());
   return data.games.length;
 }
 

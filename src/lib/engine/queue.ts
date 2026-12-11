@@ -1,6 +1,7 @@
 import { peakAdvantage } from '../games/thrown';
 import { db, getSettings, saveSettings } from '../../db/schema';
 import { buildAnalysis } from '../analysis/analyzeGame';
+import { RecheckList, recheckGame } from '../analysis/recheck';
 import { legalMoveCount, terminalScore } from '../analysis/board';
 import { buildSummary } from '../insights/summary';
 import { ensureOpenings, isBookPosition } from '../openings/eco';
@@ -76,6 +77,11 @@ class AnalysisQueue {
   private emitTimer?: ReturnType<typeof setTimeout>;
   private interactive = 0;
   private yieldWaiters: (() => void)[] = [];
+  /** Games saved by earlier versions, whose best moves are checked once when there's nothing else to do. */
+  private rechecks = new RecheckList();
+  private rechecking = false;
+  /** When the app last went to the background. */
+  private hiddenAt = -1;
   /** The game the user is waiting for, shared by every worker (positions are handed out one by one). */
   private urgent?: Job;
 
@@ -127,6 +133,54 @@ class AnalysisQueue {
   setInteractive(on: boolean) {
     this.interactive = Math.max(0, this.interactive + (on ? 1 : -1));
     this.wakeIfFree();
+  }
+
+  /** The app went to the background, where phones freeze it. */
+  wentHidden() {
+    this.hiddenAt = performance.now();
+  }
+
+  /** The user is looking at this analysed game (or a puzzle from it): if it's still to be checked, do it now. */
+  checkSoon(gameId: string) {
+    this.rechecks.want(gameId);
+  }
+
+  /** Stored analyses were replaced or rebuilt: look for ones still to check. */
+  recheckStored() {
+    this.rechecks.reset();
+    // (No engines outside the browser, as in unit tests.)
+    if (typeof Worker !== 'undefined') void this.kick();
+  }
+
+  /** Checks the best moves of one stored game; false when there is none left to do. */
+  private async recheckNext(idx: number): Promise<boolean> {
+    if (this.rechecking) return false;
+    this.rechecking = true;
+    let id: string | undefined;
+    try {
+      id = await this.rechecks.next();
+      if (!id) return false;
+      let engine: Engine | undefined;
+      const done = await recheckGame(id, async (fen, opts) => {
+        // Only now: no engine is started for games already checked.
+        if (!engine) {
+          engine = this.getEngine(idx);
+          engine.newGame();
+        }
+        await this.yieldPoint();
+        // Analysing a game, or a pause, comes first; this one is picked up again later.
+        if (this.status.paused) throw new Error('paused');
+        if (this.priority.some((x) => !this.claimed.has(x))) throw new Error('preempted');
+        return this.search(engine, fen, { ...opts, movetime: MOVETIME });
+      });
+      if (done === 'later') this.rechecks.postpone();
+    } catch (e) {
+      if (id && ['paused', 'preempted'].includes((e as Error).message)) this.rechecks.giveBack(id);
+      else console.error('could not check best moves', id, e);
+    } finally {
+      this.rechecking = false;
+    }
+    return true;
   }
 
   /** While the live engine searches (any device), and on phones while the app is in the background. */
@@ -247,7 +301,10 @@ class AnalysisQueue {
           break;
         }
         const game = await this.claimNext(settings);
-        if (!game) break;
+        if (!game) {
+          if (!this.status.paused && (await this.recheckNext(idx))) continue;
+          break;
+        }
         try {
           const depth = this.depthOverride.get(game.id) ?? settings.depth;
           this.depthOverride.delete(game.id);
@@ -315,7 +372,7 @@ class AnalysisQueue {
       if (this.urgent === job) this.urgent = undefined;
     }
     const evals = job.evals as PositionEval[];
-    const analysis = buildAnalysis(game.id, parsed, evals, depth);
+    const analysis = { ...buildAnalysis(game.id, parsed, evals, depth), checked: true };
     const userColor = game.userColor ?? 'w';
     await db.transaction('rw', [db.analyses, db.summaries, db.games, db.puzzles], async () => {
       await db.analyses.put(analysis);
@@ -362,7 +419,7 @@ class AnalysisQueue {
       const t = performance.now();
       try {
         const over = terminalScore(job.fens[i]);
-        job.evals[i] = over ? { fen: job.fens[i], depth: 0, lines: [{ score: over, pv: [] }] } : await engine.analyze(job.fens[i], job.searches[i]!);
+        job.evals[i] = over ? { fen: job.fens[i], depth: 0, lines: [{ score: over, pv: [] }] } : await this.search(engine, job.fens[i], job.searches[i]!);
       } catch (e) {
         // Someone else picks this position up.
         job.retry.push(i);
@@ -373,6 +430,20 @@ class AnalysisQueue {
       const eta = job.filled >= 6 ? gameEta(job) : undefined;
       this.setProgress(job.gameId, job.filled / job.total, eta);
       if (job.filled === job.total) job.finish();
+    }
+  }
+
+  /**
+   * One position's search, done again if the phone froze the app part-way through it. Always with
+   * the time limit: a few positions make the search tree explode (one took 16 minutes to reach
+   * depth 14 on a laptop), and the limit is what keeps those from holding up everything.
+   */
+  private async search(engine: Engine, fen: string, opts: Search): Promise<PositionEval> {
+    for (let tries = 1; ; tries++) {
+      const t = performance.now();
+      const result = await engine.analyze(fen, opts);
+      if (tries === 4 || !wasInterrupted(result, opts, performance.now() - t, this.hiddenAt >= t)) return result;
+      await this.yieldPoint();
     }
   }
 
@@ -396,11 +467,17 @@ class AnalysisQueue {
   }
 }
 
+interface Search {
+  depth: number;
+  multiPv: number;
+  movetime?: number;
+}
+
 /** One game's analysis: positions are handed out one by one, so several workers can share it. */
 interface Job {
   gameId: string;
   fens: string[];
-  searches: ({ depth: number; multiPv: number; movetime?: number } | undefined)[];
+  searches: (Search | undefined)[];
   evals: (PositionEval | undefined)[];
   /** Next position to hand out. */
   next: number;
@@ -429,6 +506,16 @@ export function searchTime(ms: number): number {
   return Math.min(ms, MOVETIME + 1000);
 }
 
+/**
+ * Whether a search was cut off by the app being frozen rather than finished. The 4 s cap is clock
+ * time, so it runs on while the app is frozen: on waking, the engine stops at once and answers with
+ * whatever it had, sometimes after a few milliseconds of thinking. That isn't a best move to save.
+ * A short freeze fits inside the cap, so a search during which the app was `hidden` counts too.
+ */
+export function wasInterrupted(result: Pick<PositionEval, 'depth' | 'lines'>, opts: Search, ms: number, hidden = false): boolean {
+  return !!opts.movetime && (hidden || ms > opts.movetime + 1000) && result.depth < opts.depth && result.lines[0]?.score.kind !== 'mate';
+}
+
 /** Seconds left for a game being analysed: its remaining positions at its pace so far, shared by the workers on it. */
 export function gameEta(job: Pick<Job, 'busy' | 'filled' | 'total' | 'workers'>): number {
   return ((job.total - job.filled) * job.busy) / job.filled / 1000 / Math.max(1, job.workers);
@@ -444,7 +531,10 @@ export function queueEta(durations: number[], pending: number, workers: number):
 export const analysisQueue = new AnalysisQueue();
 
 if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => analysisQueue.wakeIfFree());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) analysisQueue.wentHidden();
+    else analysisQueue.wakeIfFree();
+  });
 }
 
 // During development, hot-reloading this module must not leave the old queue running.

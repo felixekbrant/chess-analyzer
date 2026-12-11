@@ -1079,3 +1079,67 @@ test('review: B shows the best move, then plays its line on; Shift+B steps back'
   // Still the same line, not opened again from its first move.
   await expect(page.getByText(/^Best was /).filter({ visible: true })).toBeVisible();
 });
+
+test('puzzles: a wrong saved answer is corrected when the open engine finds a clearly better move', async ({ page }) => {
+  test.slow();
+  type Move = { color: string; uci: string; fenBefore: string; bestUci?: string; bestSan?: string; bestLineUci: string[]; bestLineSan: string[]; evalBefore: { kind: string; v: number }; secondScore?: { kind: string; v: number } };
+  const data = JSON.parse(readFileSync(SEED_FILE, 'utf8')) as { analyses: { gameId: string; moves: Move[] }[]; puzzles: { gameIds: string[]; plies: number[]; solutionUci: string[]; playedUci: string; doneAt?: number; lastResult?: string }[] };
+  // A puzzle that comes first in its game, where one move is far better than every other.
+  const gap = (m: Move) => (m.evalBefore.kind === 'cp' && m.secondScore?.kind === 'cp' ? Math.abs(m.evalBefore.v - m.secondScore.v) : 0);
+  const found = data.puzzles
+    .filter((p) => p.gameIds.length === 1 && !p.lastResult && !data.puzzles.some((q) => q !== p && q.gameIds.includes(p.gameIds[0]) && q.plies[0] < p.plies[0]))
+    .map((p) => ({ p, m: data.analyses.find((a) => a.gameId === p.gameIds[0])!.moves[p.plies[0]] }))
+    .sort((x, y) => gap(y.m) - gap(x.m))[0];
+  expect(gap(found.m)).toBeGreaterThan(250);
+  const best = found.m.bestUci!;
+  const bestSan = found.m.bestSan!;
+  // What a search cut short can leave behind: a legal move that isn't any good.
+  const bad = new Chess(found.m.fenBefore).moves({ verbose: true }).find((x) => x.lan !== best && x.lan !== found.m.uci)!;
+  Object.assign(found.m, { bestUci: bad.lan, bestSan: bad.san, bestLineUci: [bad.lan], bestLineSan: [bad.san] });
+  found.p.solutionUci = [bad.lan];
+
+  await page.goto('./#/settings');
+  await page.locator('input[type="file"]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+  await expect(page.getByText(/\d+ games restored/)).toBeVisible();
+  await page.goto(`./#/training?games=${encodeURIComponent(found.p.gameIds[0])}`);
+  await expect(page.getByText(/to move$/)).toBeVisible();
+  const answer = async () => (await readPuzzles(page)).find((p) => p.fen === found.m.fenBefore)?.solutionUci[0];
+  expect(await answer()).toBe(bad.lan);
+
+  await page.getByRole('group', { name: 'Engine' }).getByRole('button', { name: 'Engine' }).click();
+  await expect(page.getByText(new RegExp(`A deeper look \\(depth \\d+\\) found .* better than`))).toBeVisible({ timeout: 60_000 });
+  await expect.poll(answer).toBe(best);
+
+  // Back in the puzzle, the answer it shows is the corrected one.
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /Solution/ }).click();
+  await expect(page.getByText('The move was')).toBeVisible();
+  await expect(page.getByText(bestSan, { exact: true }).first()).toBeVisible();
+});
+
+test('games saved earlier: a wrong best move is found and put right on its own', async ({ page }) => {
+  test.slow();
+  type Move = { color: string; uci: string; fenBefore: string; bestUci?: string; bestSan?: string; bestLineUci: string[]; bestLineSan: string[]; evalBefore: { kind: string; v: number }; secondScore?: { kind: string; v: number } };
+  const data = JSON.parse(readFileSync(SEED_FILE, 'utf8')) as { analyses: { gameId: string; checked?: boolean; moves: Move[] }[]; puzzles: { fen: string; gameIds: string[]; plies: number[]; solutionUci: string[]; lastResult?: string }[] };
+  const gap = (m: Move) => (m.evalBefore.kind === 'cp' && m.secondScore?.kind === 'cp' ? Math.abs(m.evalBefore.v - m.secondScore.v) : 0);
+  const { p, a, m } = data.puzzles
+    .filter((x) => x.gameIds.length === 1 && !x.lastResult)
+    .map((x) => {
+      const an = data.analyses.find((y) => y.gameId === x.gameIds[0])!;
+      return { p: x, a: an, m: an.moves[x.plies[0]] };
+    })
+    .sort((x, y) => gap(y.m) - gap(x.m))[0];
+  const best = m.bestUci!;
+  const bad = new Chess(m.fenBefore).moves({ verbose: true }).find((x) => x.lan !== best && x.lan !== m.uci)!;
+  Object.assign(m, { bestUci: bad.lan, bestSan: bad.san, bestLineUci: [bad.lan], bestLineSan: [bad.san] });
+  p.solutionUci = [bad.lan];
+  // As saved by an earlier version: nothing says its searches were complete.
+  delete a.checked;
+
+  await page.goto('./#/settings');
+  await page.locator('input[type="file"]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+  await expect(page.getByText(/\d+ games restored/)).toBeVisible();
+  const answer = async () => (await readPuzzles(page)).find((x) => x.fen === p.fen)?.solutionUci[0];
+  // No engine opened, nothing tapped.
+  await expect.poll(answer, { timeout: 60_000 }).toBe(best);
+});

@@ -10,7 +10,7 @@ import { EngineControls } from '../../components/EngineControls';
 import { hideBestMove } from '../../lib/review/hideBest';
 import { hintText } from '../../lib/training/hint';
 import { moveIdea, moveIdeaSan } from '../../lib/analysis/explain';
-import { betterLine, saveBetterLine } from '../../lib/analysis/refine';
+import { asGoodAs, betterLine, saveBetterLine } from '../../lib/analysis/refine';
 import { toast } from '../../lib/toast';
 import { findRepeat, kindText, type Repeat } from '../../lib/training/repeats';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -23,7 +23,7 @@ import { analysisQueue } from '../../lib/engine/queue';
 import { playUci } from '../../lib/analysis/board';
 import { explainLine, type ExplainedLine } from '../../lib/analysis/lines';
 import { LineViewer } from '../../components/LineViewer';
-import { formatScore, winPercentFor } from '../../lib/analysis/winprob';
+import { formatScore } from '../../lib/analysis/winprob';
 import type { ParsedGame } from '../../lib/pgn/parse';
 import { CLASS_META } from '../../lib/classificationMeta';
 import { MOTIF_LABEL } from '../../lib/insights/compute';
@@ -183,7 +183,7 @@ export function Walkthrough({ game, analysis, parsed, initialPly, keyOnly: keyOn
     improved.current.add(`${ply}:${pv[0]}`);
     const was = m.bestSan;
     const now = playUci(m.fenBefore, pv.slice(0, 1)).sans[0];
-    void saveBetterLine(game.id, ply, pv).then((ok) => {
+    void saveBetterLine(game.id, ply, pv, live.result.depth).then((ok) => {
       if (ok) toast(`A deeper look (depth ${live.result!.depth}) found ${now} better than ${was}. The review and the puzzle now use it.`, 'success');
     });
   }, [live.result, live.settled, analysis, game.id]);
@@ -366,11 +366,7 @@ export function Walkthrough({ game, analysis, parsed, initialPly, keyOnly: keyOn
     let ok: boolean;
     if (uci === m.bestUci) ok = true;
     else if (uci === m.uci) ok = false;
-    else {
-      const after = playUci(m.fenBefore, [uci]).fens[0];
-      const e = await evaluateOnce(after, 14);
-      ok = e.lines[0] ? m.winBefore - winPercentFor(e.lines[0].score, m.color) < 5 : false;
-    }
+    else ok = await asGoodAs({ fen: m.fenBefore, uci, bestUci: m.bestUci, promised: m.winBefore, tolerance: 5 }, (f) => evaluateOnce(f, 14));
     feel(ok ? 'right' : 'wrong');
     setRetry((r) =>
       r && r.move === m ? { ...r, attemptUci: uci, state: ok ? 'right' : 'wrong', wrongUci: ok ? r.wrongUci : uci, tries: (r.tries ?? 0) + 1 } : r,

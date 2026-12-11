@@ -112,6 +112,8 @@ export interface MoveAnalysis {
   /** Best line from the position before the move, in SAN. */
   bestLineSan: string[];
   bestLineUci: string[];
+  /** How deep the search behind the best move went, when that isn't the analysis depth. */
+  bestDepth?: number;
   /** Score of the engine's second choice before the move, kept so analyses can be rebuilt offline. */
   secondScore?: Score;
   /** Opponent's best reply line after the move, in SAN. */
@@ -137,6 +139,8 @@ export interface GameAnalysis {
   depth: number;
   createdAt: number;
   moves: MoveAnalysis[];
+  /** No search behind it was cut off by the phone, or the ones that matter were redone (recheck.ts). */
+  checked?: boolean;
   accuracy: { w: number; b: number };
   /** Accuracy per phase for each side, undefined if the phase had no moves. */
   phaseAccuracy: Record<Color, Partial<Record<Phase, number>>>;

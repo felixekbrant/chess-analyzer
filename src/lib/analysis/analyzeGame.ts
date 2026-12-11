@@ -127,6 +127,7 @@ export function buildAnalysis(gameId: string, parsed: ParsedGame, evals: Positio
       bestSan: bestLine.sans[0],
       bestLineSan: bestLine.sans,
       bestLineUci: best?.pv.slice(0, 10) ?? [],
+      ...(before.depth !== depth ? { bestDepth: before.depth } : {}),
       ...(second ? { secondScore: second } : {}),
       replyLineSan: replyLine.sans,
       winBefore,
@@ -468,10 +469,11 @@ export function rebuildAnalysis(old: GameAnalysis, parsed: ParsedGame): GameAnal
     const fen = i < n ? parsed.plies[i].fenBefore : parsed.plies[n - 1]?.fenAfter ?? parsed.startFen;
     const lines = m ? [{ score: m.evalBefore, pv: m.bestLineUci }] : [{ score: old.evals[n], pv: [] }];
     if (m?.secondScore) lines.push({ score: m.secondScore, pv: [] });
-    evals.push({ fen, depth: old.depth, lines });
+    evals.push({ fen, depth: m?.bestDepth ?? old.depth, lines });
   }
   const next = buildAnalysis(old.gameId, parsed, evals, old.depth);
   next.createdAt = old.createdAt;
+  if (old.checked) next.checked = true;
   next.moves.forEach((m, i) => {
     const was = old.moves[i];
     if (was.classification === 'great' && !was.secondScore && m.classification === 'best') {

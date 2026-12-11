@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { analysisQueue, gameEta, queueEta, searchTime } from '../engine/queue';
+import { analysisQueue, gameEta, queueEta, searchTime, wasInterrupted } from '../engine/queue';
 
 type Internals = { setProgress(id: string, p: number | undefined): void };
 
@@ -115,5 +115,43 @@ describe('time left', () => {
     expect(queueEta([30, 50], 4, 2)).toBe(80);
     // 10 of 40 positions in 20 s of engine time: 30 left at 2 s each, two engines on it.
     expect(gameEta({ busy: 20_000, filled: 10, total: 40, workers: 2 })).toBe(30);
+  });
+});
+
+describe('a search the phone froze part-way', () => {
+  const start = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  const opts = { depth: 14, multiPv: 2, movetime: 4000 };
+  const at = (depth: number, kind: 'cp' | 'mate' = 'cp') => ({ depth, lines: [{ score: { kind, v: 3 }, pv: ['e2e4'] }] });
+
+  it('is told apart from one that finished, hit its time limit, or found a mate', () => {
+    expect(wasInterrupted(at(6), opts, 30_000)).toBe(true);
+    expect(wasInterrupted(at(14), opts, 30_000)).toBe(false);
+    expect(wasInterrupted(at(12), opts, 4050)).toBe(false);
+    expect(wasInterrupted(at(6, 'mate'), opts, 30_000)).toBe(false);
+    // A freeze shorter than the limit: only the app having been in the background gives it away.
+    expect(wasInterrupted(at(6), opts, 4050, true)).toBe(true);
+    expect(wasInterrupted(at(14), opts, 900, true)).toBe(false);
+  });
+
+  it('is done again, and the full result is what gets saved', async () => {
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const answers = [{ ms: 60_000, ...at(5) }, { ms: 900, ...at(14) }];
+    let asked = 0;
+    const seenOpts: (typeof opts)[] = [];
+    const engine = {
+      analyze: async (fen: string, o: typeof opts) => {
+        seenOpts.push(o);
+        const { ms, ...r } = answers[asked++];
+        now += ms;
+        return { fen, ...r };
+      },
+    };
+    const q = analysisQueue as unknown as { search(engine: unknown, fen: string, o: typeof opts): Promise<{ depth: number }> };
+    expect((await q.search(engine, start, opts)).depth).toBe(14);
+    expect(asked).toBe(2);
+    // Still within the time limit when done again.
+    expect(seenOpts.every((o) => o.movetime === 4000)).toBe(true);
+    clock.mockRestore();
   });
 });
