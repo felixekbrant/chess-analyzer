@@ -123,13 +123,14 @@ export function drillPuzzles(puzzles: Puzzle[], area: SkillArea, ext: Puzzle[] =
 export function sessionStock(own: Puzzle[], ext: Puzzle[], minutes: SessionMinutes, focus: SkillArea | undefined, stored?: TodayProgress, now = Date.now()) {
   const progress = progressFor(stored, now, focus);
   const need = focus && focus !== 'time' ? Math.max(0, SESSION_TARGETS[minutes].drill - progress.drill) : 0;
-  const drill = focus && need ? drillPuzzles(own, focus, ext, now) : [];
-  const reserved = new Set(drill.slice(0, need).map((p) => p.id));
+  const candidates = focus && need ? drillPuzzles(own, focus, ext, now) : [];
+  // Extra personal positions belong to general practice; extra pack positions can replace skips.
+  const drill = candidates.filter((p, index) => index < need || p.lichess);
+  const reserved = new Set(drill.filter((p) => !p.lichess).map((p) => p.id));
   const general = own.filter((p) => p.due <= now && !reserved.has(p.id));
   const missing = Math.max(0, need - drill.length);
-  const drillAvailable = progress.drill + reserved.size;
-  const drillOwn = drill.slice(0, need).filter((p) => !p.lichess).length;
-  return { general, drill, missing, progress, drillAvailable, drillOwn };
+  const drillAvailable = progress.drill + Math.min(need, drill.length);
+  return { general, drill, missing, progress, drillAvailable, drillOwn: reserved.size };
 }
 
 export interface TodayItem {

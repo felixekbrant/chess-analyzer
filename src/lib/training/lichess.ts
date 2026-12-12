@@ -97,7 +97,8 @@ export function readyExt(ext: Puzzle[], area: SkillArea, now = Date.now()): Puzz
 }
 
 export async function fetchPack(area: SkillArea, band: number, fetcher: typeof fetch = fetch): Promise<Pack> {
-  const res = await fetcher(`${import.meta.env.BASE_URL}puzzles/${area}-${band}.json`);
+  // Home waits for the playable count; a stalled download must not block today's local puzzles.
+  const res = await fetcher(`${import.meta.env.BASE_URL}puzzles/${area}-${band}.json`, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`Puzzle pack ${area}-${band}: ${res.status}`);
   return res.json();
 }

@@ -36,8 +36,9 @@ describe('Lichess puzzle packs', () => {
 
   it('picks unseen puzzles closest to the target rating', () => {
     const pack: Pack = { area: 'endgame', min: 1300, max: 1600, puzzles: [ROW, with_('A', 1500), with_('B', 1350)] };
-    const got = pickNew(pack, new Set(['lichess:B']), 1350, 2);
+    const got = pickNew(pack, new Set(['lichess:B']), 1350, 2, 1000);
     expect(got.map((p) => p.id)).toEqual(['lichess:0000D', 'lichess:A']);
+    expect(readyExt(got, 'endgame', 1000)).toEqual(got);
   });
 
   it('uses the median rating of recent timed games', () => {
@@ -76,6 +77,10 @@ describe('focus drill with Lichess puzzles', () => {
     expect(stock.general).toHaveLength(0);
     expect(stock.drill).toHaveLength(5);
     expect(stock.missing).toBe(0);
+    const extra = sessionStock([...five, own], [], 10, area, undefined, now);
+    expect(extra.general).toHaveLength(1);
+    expect(extra.drill).toHaveLength(5);
+    expect(extra.drill).not.toContain(extra.general[0]);
     const remaining = sessionStock(five.slice(1), [], 10, area, { date: dateKey(now), puzzles: 1, drill: 0 }, now);
     expect(remaining.drillAvailable).toBe(4);
     expect(remaining.missing).toBe(1);
