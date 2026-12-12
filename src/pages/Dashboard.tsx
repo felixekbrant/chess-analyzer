@@ -36,7 +36,7 @@ export default function Dashboard() {
       <ProgressCard analysed={games.filter((g) => g.analysisStatus === 'done').length} latest={games[0]} />
       <HomePlan games={games} ag={ag} details={<HomeDetails data={data} skills={skills} />}>
         {skills.ready ? (
-          <FocusCard store={skills.focus} ranked={skills.ranked} ag={skills.ag} />
+          <FocusCard store={skills.focus} ranked={skills.ranked.filter((r) => r.area !== 'time' || skills.timeClass !== 'daily')} ag={skills.ag} />
         ) : (
           <ProfilePending analysed={skills.ag.length} timeClass={skills.timeClass} />
         )}
@@ -49,10 +49,10 @@ function HomeDetails({ data, skills }: { data: ReturnType<typeof useInsightData>
   const { games, summaries, ag } = data;
   const navigate = useNavigate();
   const recentAg = useMemo(() => ag.slice(-50), [ag]);
-  const report = useMemo(
-    () => coachReport(recentAg, games.filter((g) => g.endTime >= (recentAg[0]?.game.endTime ?? 0)), summaries),
-    [recentAg, games, summaries],
-  );
+  const report = useMemo(() => {
+    if (skills.ready || recentAg.length < 3) return null;
+    return coachReport(recentAg, games.filter((g) => g.endTime >= recentAg[0].game.endTime), summaries);
+  }, [skills.ready, recentAg, games, summaries]);
   const recentGames = useMemo(() => games.slice(0, 5), [games]);
   // Your newest game that is analysed (one still in the queue doesn't hide the one before it).
   const lastGame = useMemo(() => {
@@ -65,7 +65,7 @@ function HomeDetails({ data, skills }: { data: ReturnType<typeof useInsightData>
       <FocusHistory store={skills.focus} timeClass={skills.timeClass} />
       {lastGame && <LastGameCard a={lastGame} />}
       <WeeklyNoteCard games={games} ag={ag} focus={skills.ready ? skills.focus.current?.area : undefined} />
-      {!skills.ready && recentAg.length >= 3 && (
+      {report && (
         <Section title="Your coach says">
           <CoachReport items={report.items} strengths={report.strengths} analysed={recentAg.length} limit={3} />
         </Section>
@@ -147,9 +147,9 @@ function ProfilePending({ analysed, timeClass }: { analysed: number; timeClass: 
           <Icon name="target" size={22} />
         </span>
         <div className="min-w-0">
-          <div className="font-bold">Skill profile</div>
-          <p className="muted text-sm mt-0.5 tabular-nums" title="Where you lose the most points compared with players at your rating, and a weekly focus to train.">
-            {Math.min(analysed, MIN_PROFILE_GAMES)}/{MIN_PROFILE_GAMES} {timeClass} games analysed
+          <div className="font-bold">Finding your weekly focus</div>
+          <p className="muted text-sm mt-0.5 tabular-nums">
+            {analysed} of {MIN_PROFILE_GAMES} {timeClass} games analysed
           </p>
           <div className="h-1.5 rounded-full bg-[var(--panel-2)] mt-3 overflow-hidden">
             <div className="h-full bg-accent rounded-full" style={{ width: `${(100 * Math.min(analysed, MIN_PROFILE_GAMES)) / MIN_PROFILE_GAMES}%` }} />

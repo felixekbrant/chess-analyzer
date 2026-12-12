@@ -3,7 +3,7 @@ import { LineTrend } from './charts';
 import { TIME_CLASS_COLOR, type ratingSeries } from '../lib/insights/compute';
 import { Section } from './ui';
 
-/** Your rating over time, on Home's large-screen layout. Loaded on its own so phones never fetch the chart code for it. */
+/** Load the chart code only when the player opens Home's details. */
 export default function HomeRating({ ratings }: { ratings: ReturnType<typeof ratingSeries> }) {
   return (
     <Section title="Rating" right={<Link to="/insights?tab=results" className="text-sm font-semibold muted hover:text-[var(--text)]">Results →</Link>}>

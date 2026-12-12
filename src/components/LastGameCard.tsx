@@ -16,9 +16,8 @@ import { MiniBoard } from './MiniBoard';
 const RESULT = { win: ['Won', 'var(--felt-ink)'], loss: ['Lost', 'var(--loss-ink)'], draw: ['Draw', 'var(--muted)'] } as const;
 
 /**
- * The first thing on Home after a game: the moment that mattered in it, one tap from the board,
- * and the puzzles it left. Once the game is reviewed only its puzzles remain; with those done
- * the card is gone and Today leads.
+ * Home details: the last game's key moment and puzzles. After the review only its puzzles
+ * remain, and the card disappears when they're done.
  */
 export function LastGameCard({ a }: { a: AnalyzedGame }) {
   const settings = useSettings();

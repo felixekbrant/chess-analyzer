@@ -5,7 +5,6 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/schema';
 import { DEFAULT_FILTERS, useInsightData } from '../hooks/useInsightData';
 import { MIN_PROFILE_GAMES, useSkills, type SkillsData } from '../hooks/useSkills';
-import { useSettings } from '../hooks/useStores';
 import { useDrillStock } from '../hooks/useDrillStock';
 import { CoachingDetails, Comparison, CostBars, CostKey, TrendChip } from '../components/Coaching';
 import { Icon } from '../components/Icon';
@@ -18,7 +17,6 @@ import { hideBestMove } from '../lib/review/hideBest';
 import type { AreaRank } from '../lib/training/focus';
 import { useLossVerdict } from '../hooks/useLossVerdict';
 import { pickFocus, puzzleArea } from '../lib/training/today';
-import { isSmall } from '../lib/training/puzzles';
 import { PUZZLE_LOG_KEY, areaTries, type PuzzleTry } from '../lib/training/puzzleLog';
 import { backTo } from '../lib/backLink';
 import type { Puzzle } from '../lib/types';
@@ -31,12 +29,11 @@ export default function Weaknesses() {
   const { games, ag, loading } = data;
   const skills = useSkills(games, ag);
   if (loading) return <div className="skeleton h-64 max-w-3xl mx-auto" />;
-  const header = <PageHeader title="Weaknesses" desktopOnly />;
 
   if (!skills.ready) {
     return (
       <div className="max-w-3xl mx-auto space-y-3">
-        {header}
+        <PageHeader title="Weaknesses" desktopOnly />
         <Section>
           <EmptyState fen={EMPTY_FENS.mate} title="Not enough analysed games yet">
             Your weaknesses show once {MIN_PROFILE_GAMES} {skills.timeClass} games are analysed ({skills.ag.length} so far). It gets sharper with every game.
@@ -46,6 +43,11 @@ export default function Weaknesses() {
     );
   }
 
+  return <WeeklyHabit skills={skills} data={data} />;
+}
+
+function WeeklyHabit({ skills, data }: { skills: SkillsData; data: ReturnType<typeof useInsightData> }) {
+  const stock = useDrillStock(true, data.games);
   const ranked = skills.ranked.filter((r) => r.area !== 'time' || skills.timeClass !== 'daily');
   // The biggest leaks first: worse than typical (score > 0), then the largest costs.
   const worst = [...ranked.filter((r) => r.score > 0), ...ranked.filter((r) => r.score <= 0).sort((a, b) => b.cost - a.cost)];
@@ -54,10 +56,10 @@ export default function Weaknesses() {
   const stat = skills.profile.stats.find((s) => s.area === lead.area)!;
   return (
     <div className="max-w-3xl mx-auto space-y-4 md:pt-4">
-      {header}
-      <HabitCard skills={skills} stat={stat} />
+      <PageHeader title="Weaknesses" desktopOnly />
+      <HabitCard skills={skills} stat={stat} stock={stock} />
       <CoachingDetails key={lead.area}>
-        <Breakdown skills={skills} data={data} lead={lead} stat={stat} ranked={worst} />
+        <Breakdown skills={skills} data={data} lead={lead} stat={stat} ranked={worst} puzzles={stock.puzzles} />
       </CoachingDetails>
     </div>
   );
@@ -75,7 +77,9 @@ function findExample(skills: SkillsData, stat: SkillStat) {
   }
 }
 
-function HabitCard({ skills, stat }: { skills: SkillsData; stat: SkillStat }) {
+type DrillStock = ReturnType<typeof useDrillStock>;
+
+function HabitCard({ skills, stat, stock }: { skills: SkillsData; stat: SkillStat; stock: DrillStock }) {
   const area = stat.area;
   const meta = SKILL_META[area];
   const active = area === skills.focus.current?.area;
@@ -118,15 +122,15 @@ function HabitCard({ skills, stat }: { skills: SkillsData; stat: SkillStat }) {
       )}
       {!active ? (
         <button className="btn btn-primary py-3" onClick={() => void pickFocus(area, skills.ag, skills.focus)}>Make it my focus</button>
-      ) : !clock ? <DrillAction /> : timeout && url && (
+      ) : !clock ? <DrillAction stock={stock} /> : timeout && url && (
         <Link className="btn btn-primary py-3" to={url} state={backTo('Weaknesses')}>Review your clock</Link>
       )}
     </section>
   );
 }
 
-function DrillAction() {
-  const { loading, progress, targets } = useDrillStock(true);
+function DrillAction({ stock }: { stock: DrillStock }) {
+  const { loading, progress, targets } = stock;
   if (loading) return <div className="skeleton h-12 sm:w-48" aria-busy="true" />;
   if (!targets.drill) return <p className="muted">No focus puzzles available right now. Try this habit in your next game.</p>;
   if (progress.drill >= targets.drill) return <p className="text-accent font-bold">Focus drill complete for today.</p>;
@@ -137,19 +141,18 @@ function DrillAction() {
   );
 }
 
-function Breakdown({ skills, data, lead, stat, ranked }: {
+function Breakdown({ skills, data, lead, stat, ranked, puzzles }: {
   skills: SkillsData;
   data: ReturnType<typeof useInsightData>;
   lead: AreaRank;
   stat: SkillStat;
   ranked: AreaRank[];
+  puzzles?: Puzzle[];
 }) {
-  const settings = useSettings();
   const lossVerdict = useLossVerdict(data.games, data.ag);
-  const puzzles = useLiveQuery(() => db.puzzles.toArray(), []);
   const log = useLiveQuery(async () => ((await db.kv.get(PUZZLE_LOG_KEY))?.value as PuzzleTry[] | undefined) ?? [], []);
   const playouts = useLiveQuery(async () => ((await db.kv.get(PLAYOUTS_KEY))?.value as Playout[] | undefined) ?? [], []);
-  const own = useMemo(() => (puzzles ?? []).filter((p) => (settings.smallPuzzles || !isSmall(p)) && puzzleArea(p) === lead.area), [puzzles, settings.smallPuzzles, lead.area]);
+  const own = useMemo(() => (puzzles ?? []).filter((p) => puzzleArea(p) === lead.area), [puzzles, lead.area]);
   const max = Math.max(...ranked.map((r) => Math.max(r.cost, r.typical ?? 0)), 1);
 
   return (

@@ -26,20 +26,22 @@ const tcName = (tc: string) => (tc === 'daily' || tc === 'classical' ? 'rapid' :
 
 /** Don't load charts, extra examples or their queries until requested. */
 export function CoachingDetails({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(false);
+  // Keep an in-flight weekly note mounted if the player briefly closes the details.
+  const [state, setState] = useState<'initial' | 'open' | 'closed'>('initial');
+  const open = state === 'open';
   const id = useId();
   return (
     <div>
       <button
         className="muted hover:text-[var(--text)] flex items-center gap-2 mx-auto px-4 min-h-11 text-sm font-bold"
-        onClick={() => setOpen(!open)}
+        onClick={() => setState(open ? 'closed' : 'open')}
         aria-expanded={open}
         aria-controls={id}
       >
         {open ? 'Hide details' : 'Show details'}
         <Icon name="chevronDown" size={16} className={open ? 'rotate-180' : ''} />
       </button>
-      <div id={id} hidden={!open} className="space-y-4 mt-3">{open && children}</div>
+      <div id={id} hidden={!open} className="space-y-4 mt-3">{state !== 'initial' && children}</div>
     </div>
   );
 }
