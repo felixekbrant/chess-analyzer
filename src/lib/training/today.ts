@@ -24,6 +24,8 @@ export interface TodayProgress {
   date: string;
   puzzles: number;
   drill: number;
+  /** Keep drill credit with its theme, even if the focus changes mid-day. */
+  drills?: Partial<Record<SkillArea, number>>;
 }
 
 export interface Streak {
@@ -48,9 +50,23 @@ export function startOfDay(t = Date.now()): number {
   return d.getTime();
 }
 
-export function progressFor(stored: TodayProgress | undefined, now = Date.now()): TodayProgress {
+export function progressFor(stored: TodayProgress | undefined, now = Date.now(), focus?: SkillArea): TodayProgress {
   const date = dateKey(now);
-  return stored?.date === date ? stored : { date, puzzles: 0, drill: 0 };
+  if (stored?.date !== date) return { date, puzzles: 0, drill: 0 };
+  if (!stored.drills || !focus) return stored;
+  return { ...stored, drill: stored.drills[focus] ?? 0 };
+}
+
+/** Save in the caller's transaction. Older backups have a single, unlabelled drill count. */
+export async function saveFocus(previous: FocusStore, next: FocusStore) {
+  const area = previous.current?.area;
+  if (area && area !== next.current?.area) {
+    const progress = (await db.kv.get(PROGRESS_KEY))?.value as TodayProgress | undefined;
+    if (progress?.drill && !progress.drills) {
+      await db.kv.put({ key: PROGRESS_KEY, value: { ...progress, drills: { [area]: progress.drill } } });
+    }
+  }
+  await db.kv.put({ key: FOCUS_KEY, value: next });
 }
 
 /**
@@ -60,15 +76,18 @@ export function progressFor(stored: TodayProgress | undefined, now = Date.now())
 export function pickFocus(area: SkillArea, ag: AnalyzedGame[], fallback: FocusStore) {
   return db.transaction('rw', db.kv, async () => {
     const latest = ((await db.kv.get(FOCUS_KEY))?.value as FocusStore | undefined) ?? fallback;
-    await db.kv.put({ key: FOCUS_KEY, value: chooseFocus(latest, area, ag) });
+    await saveFocus(latest, chooseFocus(latest, area, ag));
   });
 }
 
 /** Records a finished puzzle in today's plan. */
-export async function addProgress(part: 'puzzles' | 'drill', now = Date.now()) {
+export async function addProgress(part: 'puzzles' | SkillArea, now = Date.now()) {
   await db.transaction('rw', db.kv, async () => {
-    const cur = progressFor((await db.kv.get(PROGRESS_KEY))?.value as TodayProgress | undefined, now);
-    await db.kv.put({ key: PROGRESS_KEY, value: { ...cur, [part]: cur[part] + 1 } });
+    const cur = progressFor((await db.kv.get(PROGRESS_KEY))?.value as TodayProgress | undefined, now, part === 'puzzles' ? undefined : part);
+    const value = part === 'puzzles'
+      ? { ...cur, puzzles: cur.puzzles + 1 }
+      : { ...cur, drill: cur.drill + 1, drills: { ...cur.drills, [part]: cur.drill + 1 } };
+    await db.kv.put({ key: PROGRESS_KEY, value });
   });
 }
 
@@ -93,24 +112,24 @@ export const puzzleArea = (p: Puzzle): SkillArea | null =>
 
 /**
  * Puzzles for a focus drill: your own positions that are due (most important and most recent
- * first; ones you solved recently wait for their turn), then Lichess puzzles on the same theme that
- * are new or due again, so the drill doesn't run out.
+ * first), then new Lichess puzzles on the same theme.
  */
 export function drillPuzzles(puzzles: Puzzle[], area: SkillArea, ext: Puzzle[] = [], now = Date.now()): Puzzle[] {
   const own = puzzles.filter((p) => puzzleArea(p) === area && p.due <= now).sort((a, b) => puzzlePriority(b, now) - puzzlePriority(a, now));
   return [...own, ...readyExt(ext, area, now)];
 }
 
-/** How many of a drill's puzzles are from your own games: due ones, and ones done today (so the plan's count holds still). */
-export const ownDrillCount = (puzzles: Puzzle[], area: SkillArea, now = Date.now()) => {
-  const today = startOfDay(now);
-  return puzzles.filter((p) => puzzleArea(p) === area && (p.due <= now || (p.seenAt ?? 0) >= today)).length;
-};
-
-/** Puzzles today's drill can use: your own, plus Lichess ones that are ready or were done today. */
-export function drillCount(puzzles: Puzzle[], area: SkillArea, ext: Puzzle[] = [], now = Date.now()): number {
-  const today = startOfDay(now);
-  return ownDrillCount(puzzles, area, now) + ext.filter((p) => p.lichess?.area === area && (p.due <= now || (p.lichess.seenAt ?? 0) >= today)).length;
+/** Reserve personal positions for the drill first. Only actual drill attempts count as completed slots. */
+export function sessionStock(own: Puzzle[], ext: Puzzle[], minutes: SessionMinutes, focus: SkillArea | undefined, stored?: TodayProgress, now = Date.now()) {
+  const progress = progressFor(stored, now, focus);
+  const need = focus && focus !== 'time' ? Math.max(0, SESSION_TARGETS[minutes].drill - progress.drill) : 0;
+  const drill = focus && need ? drillPuzzles(own, focus, ext, now) : [];
+  const reserved = new Set(drill.slice(0, need).map((p) => p.id));
+  const general = own.filter((p) => p.due <= now && !reserved.has(p.id));
+  const missing = Math.max(0, need - drill.length);
+  const drillAvailable = progress.drill + reserved.size;
+  const drillOwn = drill.slice(0, need).filter((p) => !p.lichess).length;
+  return { general, drill, missing, progress, drillAvailable, drillOwn };
 }
 
 export interface TodayItem {
@@ -141,7 +160,7 @@ export interface TodayInput {
   /** Puzzles due right now. */
   due: number;
   focus?: SkillArea;
-  /** Puzzles available for the focus drill. */
+  /** Completed drill slots plus positions still available. */
   drillAvailable: number;
   /** How many of those are from your own games (the rest are Lichess puzzles on the theme). */
   drillOwn?: number;
@@ -194,11 +213,13 @@ export function buildToday(x: TodayInput): TodayPlan {
       kind: 'drill',
       title: 'Focus drill',
       detail:
-        (x.drillOwn ?? drill) >= drill
-          ? 'Your positions'
-          : x.drillOwn
-            ? 'Your positions + Lichess puzzles'
-            : 'Lichess puzzles',
+        x.progress.drill >= drill
+          ? 'Completed today'
+          : (x.drillOwn ?? drill) >= drill - x.progress.drill
+            ? 'Your positions'
+            : x.drillOwn
+              ? 'Your positions + Lichess puzzles'
+              : 'Lichess puzzles',
       minutes: drill * PUZZLE_MIN,
       done: x.progress.drill >= drill,
       progress: [Math.min(x.progress.drill, drill), drill],

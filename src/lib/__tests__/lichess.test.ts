@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Chess } from 'chess.js';
 import { bandFor, PACK_AREAS, pickNew, playerRating, readyExt, targetRating, toPuzzle, type Pack, type PackRow } from '../training/lichess';
 import type { Puzzle } from '../types';
-import { buildToday, drillCount, drillPuzzles, ownDrillCount, puzzleArea } from '../training/today';
+import { buildToday, dateKey, drillPuzzles, puzzleArea, sessionStock } from '../training/today';
 import type { StoredGame } from '../types';
 
 const with_ = (id: string, rating = ROW[3]): PackRow => [id, ROW[1], ROW[2], rating, ROW[4]];
@@ -66,19 +66,26 @@ describe('focus drill with Lichess puzzles', () => {
     expect(readyExt(ext, 'opening', now)).toEqual([]);
   });
 
-  it('leaves out your own puzzles that you solved recently (not due), but counts ones done today', () => {
+  it('reserves each position once and never counts a general attempt as drill credit', () => {
     const own = { id: 'own', classification: 'mistake', motifs: ['hung_piece'], phase: 'middlegame', bestWin: 60, winLoss: 20, due: now - 1, occurrences: 1, createdAt: 0 } as unknown as Puzzle;
     const area = puzzleArea(own)!;
     const solved = { ...own, id: 'solved', due: now + 4 * 86400000 };
     expect(drillPuzzles([own, solved], area, [], now).map((p) => p.id)).toEqual(['own']);
-    expect(ownDrillCount([own, solved], area, now)).toBe(1);
-    expect(ownDrillCount([own, { ...solved, seenAt: now - 1000 }], area, now)).toBe(2);
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...own, id: String(i) }));
+    const stock = sessionStock([...five, { ...solved, seenAt: now - 1000 }], [], 10, area, undefined, now);
+    expect(stock.general).toHaveLength(0);
+    expect(stock.drill).toHaveLength(5);
+    expect(stock.missing).toBe(0);
+    const remaining = sessionStock(five.slice(1), [], 10, area, { date: dateKey(now), puzzles: 1, drill: 0 }, now);
+    expect(remaining.drillAvailable).toBe(4);
+    expect(remaining.missing).toBe(1);
   });
 
-  it('counts puzzles done today towards the drill', () => {
-    expect(drillCount([], 'endgame', ext, now)).toBe(1);
-    const seen = [ext[0], { ...ext[1], lichess: { ...ext[1].lichess!, seenAt: now - 1000 } }];
-    expect(drillCount([], 'endgame', seen, now)).toBe(2);
+  it('uses completed slots only for their own focus and caps the plan to actual stock', () => {
+    const progress = { date: dateKey(now), puzzles: 5, drill: 4, drills: { endgame: 4 } };
+    expect(sessionStock([], ext, 10, 'endgame', progress, now)).toMatchObject({ drillAvailable: 5, missing: 0, drill: [ext[0]] });
+    expect(sessionStock([], ext, 10, 'opening', progress, now)).toMatchObject({ drillAvailable: 0, missing: 5, progress: { drill: 0, puzzles: 5 } });
+    expect(sessionStock([], ext, 10, 'time', progress, now).missing).toBe(0);
   });
 
   it('says where the drill puzzles come from', () => {

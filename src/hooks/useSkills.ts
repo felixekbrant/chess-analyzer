@@ -5,7 +5,7 @@ import type { AnalyzedGame } from '../lib/insights/compute';
 import { skillProfile, type SkillProfile } from '../lib/insights/skills';
 import { userElo } from '../lib/games/build';
 import { EMPTY_FOCUS, rankAreas, updateFocus, type AreaRank, type FocusStore } from '../lib/training/focus';
-import { FOCUS_KEY } from '../lib/training/today';
+import { FOCUS_KEY, saveFocus } from '../lib/training/today';
 import { ANALYSIS_MODEL } from '../lib/analysis/analyzeGame';
 import { ANALYSIS_MODEL_KEY } from '../lib/analysis/upgrade';
 import type { StoredGame } from '../lib/types';
@@ -79,7 +79,7 @@ export function useSkills(games: StoredGame[], ag: AnalyzedGame[], manageFocus =
     void db.transaction('rw', db.kv, async () => {
       const latest = ((await db.kv.get(FOCUS_KEY))?.value as FocusStore | undefined) ?? EMPTY_FOCUS;
       const next = updateFocus(latest, data.ranked, data.ag);
-      if (next !== latest) await db.kv.put({ key: FOCUS_KEY, value: next });
+      if (next !== latest) await saveFocus(latest, next);
     });
   }, [stored, data, manageFocus, upToDate]);
 

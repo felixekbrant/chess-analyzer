@@ -110,7 +110,8 @@ export function pickNew(pack: Pack, have: Set<string>, target: number, count: nu
     if (out.length >= count) break;
     if (have.has(`lichess:${row[0]}`)) continue;
     const p = toPuzzle(row, pack.area, now + out.length);
-    if (p) out.push(p);
+    // createdAt breaks ties by rating proximity, but the whole batch is playable immediately.
+    if (p) out.push({ ...p, due: now });
   }
   return out;
 }

@@ -26,19 +26,8 @@ import { toast } from '../lib/toast';
 import { analysisQueue } from '../lib/engine/queue';
 import type { Color, Motif, Phase, Puzzle } from '../lib/types';
 import { SKILL_AREAS, SKILL_META, type SkillArea } from '../lib/insights/skills';
-import type { FocusStore } from '../lib/training/focus';
-import {
-  FOCUS_KEY,
-  PROGRESS_KEY,
-  SESSION_TARGETS,
-  addProgress,
-  drillCount,
-  drillPuzzles,
-  progressFor,
-  puzzleArea,
-  type SessionMinutes,
-  type TodayProgress,
-} from '../lib/training/today';
+import { useDrillStock } from '../hooks/useDrillStock';
+import { addProgress, puzzleArea } from '../lib/training/today';
 import { Board } from '../components/Board';
 import { BoardScreen, BoardStage, HEADER_QUERY, useMedia } from '../components/BoardScreen';
 import { ActionButton, CoachBubble, PlayerStrip } from './review/parts';
@@ -100,6 +89,7 @@ export default function Training() {
   const oneGame = params.get('from') === 'game';
   const area = params.get('area') as SkillArea | null;
   const inSession = params.get('session') === 'today';
+  const drillOnly = inSession && params.get('part') === 'drill';
   const [memo] = useState(() => (pageMemo && pageMemo.search === params.toString() && Date.now() - pageMemo.at < RESUME_MS ? pageMemo : null));
   // After a miss: the idea to practise next, in a new position (never the same puzzle again).
   const [idea, setIdea] = useState<string | undefined>(memo?.idea);
@@ -115,16 +105,15 @@ export default function Training() {
   const headerRow = useMedia(HEADER_QUERY);
   const portalOnPhone = (row: ReactNode) => (topbarEl && !headerRow ? createPortal(row, topbarEl) : row);
 
-  const allPuzzles = useLiveQuery(() => db.puzzles.toArray(), []);
-  // Small positional puzzles stay out of practice unless you turn them on (or pick that set).
-  const puzzles = useMemo(() => (settings.smallPuzzles ? allPuzzles : allPuzzles?.filter((p) => !isSmall(p))), [allPuzzles, settings.smallPuzzles]);
+  const sess = useDrillStock(inSession);
+  const { allPuzzles, puzzles } = sess;
   const smallCount = useMemo(() => allPuzzles?.filter(isSmall).length ?? 0, [allPuzzles]);
   // Games lost after being +3 or better: their mistakes can be drilled on their own.
   const thrownIds = useLiveQuery(async () => new Set(await db.games.filter(isThrown).primaryKeys()), []);
-  // Lichess puzzles that top up the focus drill (added from Home's Today plan).
-  const ext = useLiveQuery(() => db.extPuzzles.toArray(), []);
   const now = Date.now();
-  const sess = useTodaySession(puzzles, ext, settings.sessionMinutes);
+  const generalLeft = !drillOnly && sess.progress.puzzles < sess.targets.puzzles;
+  const drillLeft = sess.progress.drill < sess.targets.drill;
+  const inDuePart = generalLeft && sess.general.some((p) => !skipped.includes(p.id));
 
   const filtered = useMemo(
     () =>
@@ -144,15 +133,8 @@ export default function Training() {
   const due = filtered.filter((p) => p.due <= now);
   const queue = useMemo(() => {
     if (inSession) {
-      // Due puzzles first; if you skip past them all, carry on with the drill.
-      if (sess.stage === 'due') {
-        const due = sortQueue((puzzles ?? []).filter((p) => p.due <= now && !skipped.includes(p.id)));
-        if (due.length) return due;
-      }
-      if (sess.stage !== 'done' && sess.focus && sess.progress.drill < sess.targets.drill) {
-        return drillPuzzles(puzzles ?? [], sess.focus, ext ?? []).filter((p) => !skipped.includes(p.id));
-      }
-      return [];
+      if (inDuePart) return sortQueue(sess.general.filter((p) => !skipped.includes(p.id)));
+      return drillLeft ? sess.drill.filter((p) => !skipped.includes(p.id)) : [];
     }
     // Puzzles from your last losses: each once, whether due or not, newest loss first and in
     // move order, so you go through each game's mistakes like a review. No repeats in this set.
@@ -164,7 +146,7 @@ export default function Training() {
     // Repeated mistakes first, then the ones with most at stake.
     return sortQueue(pool);
     // `due` is derived from `filtered` and the clock; recomputing on puzzle changes is enough.
-  }, [filtered, skipped, puzzles, ext, inSession, sess, fromGames]);
+  }, [filtered, skipped, inSession, inDuePart, sess.general, sess.drill, drillLeft, fromGames]);
   // After a miss, a new position with the same idea comes next, if there is one.
   const ordered = useMemo(() => (idea ? [...queue].sort((a, b) => Number(ideaOf(b) === idea) - Number(ideaOf(a) === idea)) : queue), [queue, idea]);
 
@@ -175,8 +157,8 @@ export default function Training() {
   // (e.g. a background update marks an old, already-tried puzzle done while you're on it).
   const current =
     ordered.find((p) => p.id === pinned.current) ??
-    (pinned.current && !skipped.includes(pinned.current)
-      ? (allPuzzles ?? []).find((p) => p.id === pinned.current) ?? ext?.find((p) => p.id === pinned.current)
+    (!inSession && pinned.current && !skipped.includes(pinned.current)
+      ? (allPuzzles ?? []).find((p) => p.id === pinned.current)
       : undefined) ??
     ordered[0];
   // Whether another position with this one's idea is waiting (said after a miss).
@@ -189,8 +171,10 @@ export default function Training() {
     if (puzzles) pageMemo = { search: params.toString(), at: Date.now(), skipped, session, pinned: pinned.current, idea };
   });
   // In today's session the counter shows progress through the current part of the plan.
-  const inDuePart = sess.stage === 'due' && !!current && !current.lichess && current.due <= now;
   const sessionPart = inDuePart ? { done: sess.progress.puzzles, target: sess.targets.puzzles } : { done: sess.progress.drill, target: sess.targets.drill };
+  const finishTitle = generalLeft || drillLeft ? 'Nothing left in this part'
+    : drillOnly ? (sess.targets.drill ? 'Focus drill complete' : 'No focus puzzles available right now')
+    : "Today's puzzles are done";
   const focusLabel = area
     ? SKILL_META[area].label
     : motif
@@ -232,6 +216,7 @@ export default function Training() {
   }, [puzzles]);
 
   const setFocus = (p: Record<string, string>) => {
+    pinned.current = undefined;
     setParams(p);
     setIdea(undefined);
     setSkipped([]);
@@ -257,7 +242,7 @@ export default function Training() {
                 ? `Puzzles from your mistakes · ${sess.progress.puzzles}/${sess.targets.puzzles}`
                 : current && sess.focus
                   ? `Focus drill: ${SKILL_META[sess.focus].label} · ${sess.progress.drill}/${sess.targets.drill}`
-                  : 'Done'}
+                  : sess.loading ? 'Loading…' : finishTitle}
             </div>
           </div>
         ) : (
@@ -331,7 +316,7 @@ export default function Training() {
         </div>
       </Sheet>
 
-      {puzzles && !puzzles.length ? (
+      {puzzles && !puzzles.length && !inSession && !smallOnly ? (
         <Section>
           <EmptyState fen={EMPTY_FENS.mate} title="No puzzles yet">
             They're made from your mistakes as your games are analysed.
@@ -340,14 +325,14 @@ export default function Training() {
             </Link>
           </EmptyState>
         </Section>
-      ) : !puzzles ? (
+      ) : !puzzles || (inSession && sess.loading && !current) ? (
         <div className="skeleton aspect-square max-w-[560px]" />
       ) : inSession && !current ? (
         session.solved + session.failed > 0 ? (
-          <SessionFinish title={sess.stage === 'done' ? "Today's puzzles are done" : 'Nothing left in this part'} session={session} />
+          <SessionFinish title={finishTitle} session={session} />
         ) : (
           <Section>
-            <EmptyState fen={EMPTY_FENS.mate} title={sess.stage === 'done' ? "Today's puzzles are done" : 'Nothing left in this part'}>
+            <EmptyState fen={EMPTY_FENS.mate} title={finishTitle}>
               <Link className="btn btn-primary" to="/">
                 Back to Home
               </Link>
@@ -395,19 +380,22 @@ export default function Training() {
           toolsEl={toolsEl}
           onDone={async (grade) => {
             pinned.current = undefined;
-            // Set aside at once, so it isn't picked again before its "done" is saved.
-            setSkipped((s) => [...s, current.id]);
-            // Done once: solved or missed, it's retired, and never shown again.
+            // Retire and credit together so live queries never see a half-finished stage transition.
             const done = retire(grade);
-            if (current.lichess) await db.extPuzzles.update(current.id, { ...done, lichess: { ...current.lichess, seenAt: done.seenAt } });
-            else await db.puzzles.update(current.id, done);
+            const trained = current.lichess?.area ?? puzzleArea(current);
+            await db.transaction('rw', db.puzzles, db.extPuzzles, db.kv, async () => {
+              const table = current.lichess ? db.extPuzzles : db.puzzles;
+              const stored = await table.get(current.id);
+              if (!stored || stored.doneAt !== undefined) return;
+              if (current.lichess) await db.extPuzzles.update(current.id, { ...done, lichess: { ...current.lichess, seenAt: done.seenAt } });
+              else await db.puzzles.update(current.id, done);
+              await logPuzzleTry({ at: Date.now(), area: trained, clean: grade === 'good' || grade === 'easy', own: !current.lichess });
+              if (inSession && inDuePart) await addProgress('puzzles');
+              else if (inSession && trained && trained === sess.focus) await addProgress(trained);
+            });
+            setSkipped((s) => [...s, current.id]);
             // Missed: the same idea next, in a new position.
             setIdea(grade === 'again' ? ideaOf(current) : undefined);
-            // For the Weaknesses page: is training an area paying off?
-            void logPuzzleTry({ at: Date.now(), area: current.lichess?.area ?? puzzleArea(current), clean: grade === 'good' || grade === 'easy', own: !current.lichess });
-            if (inSession && sess.stage !== 'done') {
-              await addProgress(inDuePart ? 'puzzles' : 'drill');
-            }
             const clean = grade === 'good' || grade === 'easy';
             setSession((s) => {
               const streak = clean ? s.streak + 1 : 0;
@@ -1299,25 +1287,6 @@ function sortQueue(pool: Puzzle[], now = Date.now()): Puzzle[] {
     if (!ad) return a.due - b.due;
     return puzzlePriority(b, now) - puzzlePriority(a, now) || quiet(a) - quiet(b) || a.due - b.due;
   });
-}
-
-/** Where today's plan stands: due puzzles first, then the focus drill. */
-function useTodaySession(puzzles: Puzzle[] | undefined, ext: Puzzle[] | undefined, minutes: SessionMinutes) {
-  const stored = useLiveQuery(async () => (await db.kv.get(PROGRESS_KEY))?.value as TodayProgress | undefined, []);
-  const focusStore = useLiveQuery(async () => (await db.kv.get(FOCUS_KEY))?.value as FocusStore | undefined, []);
-  return useMemo(() => {
-    const now = Date.now();
-    const progress = progressFor(stored, now);
-    const focus = focusStore?.current?.area;
-    const t = SESSION_TARGETS[minutes];
-    const due = (puzzles ?? []).filter((p) => p.due <= now).length;
-    const targets = {
-      puzzles: Math.min(t.puzzles, progress.puzzles + due),
-      drill: focus && focus !== 'time' ? Math.min(t.drill, drillCount(puzzles ?? [], focus, ext ?? [], now)) : 0,
-    };
-    const stage: 'due' | 'drill' | 'done' = progress.puzzles < targets.puzzles ? 'due' : progress.drill < targets.drill ? 'drill' : 'done';
-    return { progress, targets, focus, stage };
-  }, [stored, focusStore, puzzles, ext, minutes]);
 }
 
 /** A slim row with one side's captured pieces and material lead (kept the same height when empty). */

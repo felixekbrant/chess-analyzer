@@ -1,5 +1,5 @@
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
-import { SEED_FILE, USERNAME, mockChessCom, openTab, pick, seed } from './helpers';
+import { SEED_FILE, USERNAME, mockChessCom, openTab, pick, seed, upgraded } from './helpers';
 import { readFileSync } from 'node:fs';
 import { Chess } from 'chess.js';
 import { SOLUTION_VERSION } from '../src/lib/training/puzzles';
@@ -98,12 +98,13 @@ test('first visit: connect form imports games from chess.com', async ({ page }) 
 
 test('home: Today plan and skill focus', async ({ page }) => {
   await seed(page);
+  await upgraded(page);
   await openTab(page, 'Home');
   const today = page.locator('section', { has: page.getByRole('heading', { name: 'Today', exact: true }) });
   await expect(today).toBeVisible();
   await expect(today.getByRole('listitem').first()).toBeVisible();
   // The skill profile is ready with 20 analysed rapid games, so the focus card replaces "on its way".
-  await expect(page.getByText('Your skill profile is on its way')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Change', exact: true })).toBeVisible();
 
   await today.getByRole('button', { name: /Start|Continue/ }).click();
   await expect(page).not.toHaveURL(/#\/$/);
@@ -286,6 +287,31 @@ test('sync sheet: import and analysis controls', async ({ page }) => {
 
   await sheet.getByRole('button', { name: 'Sync', exact: true }).click();
   await expect(sheet.getByText(/Synced .* ago|Synced just now|Synced/)).toBeVisible();
+});
+
+test('focus Train and Today open the same drill, even with no personal positions in that area', async ({ page }) => {
+  await seed(page);
+  await upgraded(page);
+  await openTab(page, 'Home');
+  const drill = page.getByRole('link', { name: /Focus drill 0\/8 · Lichess puzzles/ });
+  await expect(drill).toBeVisible();
+  await page.getByRole('main').getByRole('link', { name: 'Train', exact: true }).click();
+  const label = page.getByText('Focus drill: Defending · 0/8');
+  await expect(label).toBeVisible();
+  await expect(page.getByTitle('Lichess puzzle rating')).toBeVisible();
+  await page.reload();
+  await expect(label).toBeVisible();
+  await expect(page.getByTitle('Lichess puzzle rating')).toBeVisible();
+  await page.getByRole('button', { name: /Solution/ }).click();
+  await page.getByRole('button', { name: /Next puzzle/ }).click();
+  await expect(page.getByText('Focus drill: Defending · 1/8')).toBeVisible();
+  await page.getByRole('banner').getByRole('button', { name: /^Back/ }).click();
+  await page.getByRole('link', { name: /Focus drill 1\/8/ }).click();
+  await expect(page.getByText('Focus drill: Defending · 1/8')).toBeVisible();
+  await page.getByRole('banner').getByRole('button', { name: /^Back/ }).click();
+  await page.getByRole('button', { name: 'Change', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Opening/ }).click();
+  await expect(page.getByRole('link', { name: /Focus drill 0\/8/ })).toBeVisible();
 });
 
 test('focus drill: tops up with Lichess puzzles and plays one', async ({ page }) => {

@@ -5,7 +5,7 @@ import { db, getSettings, saveSettings } from '../db/schema';
 import { importBackup } from './backup';
 import { ANALYSIS_MODEL } from './analysis/analyzeGame';
 import { upgradeStoredAnalyses } from './analysis/upgrade';
-import { FOCUS_KEY, pickFocus } from './training/today';
+import { addProgress, dateKey, FOCUS_KEY, pickFocus, progressFor, PROGRESS_KEY, type TodayProgress } from './training/today';
 import { EMPTY_FOCUS, type FocusStore } from './training/focus';
 import type { GameAnalysis, Puzzle, StoredGame } from './types';
 
@@ -22,6 +22,17 @@ describe('writes made at the same moment', () => {
     await Promise.all([saveSettings({ autoSync: false }), saveSettings({ depth: 18 })]);
     const s = await getSettings();
     expect([s.autoSync, s.depth]).toEqual([false, 18]);
+  });
+
+  it('keeps old and new drill attempts with the right focus across changes', async () => {
+    const now = Date.now();
+    await pickFocus('opening', [], EMPTY_FOCUS);
+    await db.kv.put({ key: PROGRESS_KEY, value: { date: dateKey(now), puzzles: 2, drill: 3 } });
+    await pickFocus('endgame', [], EMPTY_FOCUS);
+    await Promise.all([addProgress('endgame', now), addProgress('puzzles', now)]);
+    const saved = (await db.kv.get(PROGRESS_KEY))!.value as TodayProgress;
+    expect(progressFor(saved, now, 'opening')).toMatchObject({ drill: 3, puzzles: 3 });
+    expect(progressFor(saved, now, 'endgame')).toMatchObject({ drill: 1, puzzles: 3 });
   });
 
   it('picking a focus while the weekly update writes it keeps both', async () => {

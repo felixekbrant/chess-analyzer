@@ -70,7 +70,7 @@ export default function Dashboard() {
       <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 items-start">
         <div className="space-y-3 min-w-0">
           {lastGame && <LastGameCard a={lastGame} />}
-          <TodayCard quiet={!!lastGame && !lastGame.game.reviewedAt} games={games} focus={skills.ready ? skills.focus.current?.area : undefined} minutes={settings.sessionMinutes} />
+          <TodayCard quiet={!!lastGame && !lastGame.game.reviewedAt} games={games} />
           <WeeklyNoteCard games={games} ag={ag} focus={skills.ready ? skills.focus.current?.area : undefined} />
           {skills.ready && skills.focus.current ? (
             <FocusCard store={skills.focus} ranked={skills.ranked} ag={skills.ag} rating={skills.rating} timeClass={skills.timeClass} />

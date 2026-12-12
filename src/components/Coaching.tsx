@@ -1,24 +1,16 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/schema';
-import { opponentName } from '../lib/games/build';
-import { SKILL_META, type SkillArea, type SkillStat } from '../lib/insights/skills';
+import { SKILL_META, type SkillStat } from '../lib/insights/skills';
 import { focusDay, FOCUS_DAYS, type AreaRank, type FocusStore } from '../lib/training/focus';
 import {
-  PROGRESS_KEY,
   pickFocus,
   STREAK_KEY,
-  buildToday,
   currentStreak,
-  drillCount,
-  ownDrillCount,
   nextStreak,
-  progressFor,
-  type SessionMinutes,
   type Streak,
   type TodayItem,
-  type TodayProgress,
 } from '../lib/training/today';
 import type { AnalyzedGame } from '../lib/insights/compute';
 import type { StoredGame } from '../lib/types';
@@ -26,8 +18,7 @@ import { Icon } from './Icon';
 import { levelLabel } from '../lib/insights/baselines';
 import { Sheet } from './Sheet';
 import { useDrillStock } from '../hooks/useDrillStock';
-import { useQueue, useSettings } from '../hooks/useStores';
-import { isSmall } from '../lib/training/puzzles';
+import { useQueue } from '../hooks/useStores';
 
 const fmt = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 const tcName = (tc: string) => (tc === 'daily' || tc === 'classical' ? 'rapid' : tc);
@@ -36,44 +27,26 @@ const tcName = (tc: string) => (tc === 'daily' || tc === 'classical' ? 'rapid' :
 function itemLink(i: TodayItem): string {
   // A daily review goes straight to the key moments.
   if (i.kind === 'review' && i.game) return `/game/${encodeURIComponent(i.game.id)}?key=1`;
+  if (i.kind === 'drill') return '/training?session=today&part=drill';
   return '/training?session=today';
 }
 
 /** The daily plan: a checklist that runs as one session. */
-export function TodayCard({ games, focus, minutes, quiet }: { games: StoredGame[]; focus?: SkillArea; minutes: SessionMinutes; /** Something above already leads the page (your last game): Start isn't the main button. */ quiet?: boolean }) {
+export function TodayCard({ games, quiet }: { games: StoredGame[]; quiet?: boolean }) {
   const navigate = useNavigate();
-  const settings = useSettings();
-  // The same set as the Train tab: small positional puzzles only when turned on.
-  const allPuzzles = useLiveQuery(() => db.puzzles.toArray(), []);
-  const puzzles = useMemo(() => (settings.smallPuzzles ? allPuzzles : allPuzzles?.filter((p) => !isSmall(p))), [allPuzzles, settings.smallPuzzles]);
-  const stored = useLiveQuery(async () => (await db.kv.get(PROGRESS_KEY))?.value as TodayProgress | undefined, []);
+  const { plan, loading } = useDrillStock(true, games);
   // null = no streak yet; undefined = still loading.
   const streak = useLiveQuery(async () => ((await db.kv.get(STREAK_KEY))?.value as Streak | undefined) ?? null, []);
-  const ext = useDrillStock(focus, puzzles, games, minutes);
   const pending = useQueue((s) => s.pending);
-
-  const plan = useMemo(() => {
-    const now = Date.now();
-    return buildToday({
-      minutes,
-      games,
-      progress: progressFor(stored, now),
-      due: puzzles?.filter((p) => p.due <= now).length ?? 0,
-      focus,
-      drillAvailable: focus && puzzles ? drillCount(puzzles, focus, ext ?? [], now) : 0,
-      drillOwn: focus && puzzles ? ownDrillCount(puzzles, focus) : 0,
-      opponent: opponentName,
-    });
-  }, [minutes, games, stored, puzzles, focus, ext]);
 
   // Finishing the plan extends the streak (once per day).
   useEffect(() => {
-    if (!plan.done || streak === undefined) return;
+    if (loading || !plan.done || streak === undefined) return;
     const next = nextStreak(streak ?? undefined);
     if (next !== streak) void db.kv.put({ key: STREAK_KEY, value: next });
-  }, [plan.done, streak]);
+  }, [plan.done, streak, loading]);
 
-  if (!puzzles) return <div className="skeleton h-40" />;
+  if (loading) return <div className="skeleton h-40" />;
   const days = currentStreak(streak ?? undefined);
   const next = plan.items.find((i) => !i.done);
 
@@ -302,7 +275,7 @@ export function FocusCard({
         </div>
         <div className="flex flex-col gap-1.5 shrink-0">
           {f.area !== 'time' && (
-            <Link className="btn !py-1.5 !px-3 !text-sm justify-center" to={`/training?area=${f.area}`}>
+            <Link className="btn !py-1.5 !px-3 !text-sm justify-center" to="/training?session=today&part=drill">
               Train
             </Link>
           )}
