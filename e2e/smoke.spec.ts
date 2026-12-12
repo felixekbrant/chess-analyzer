@@ -98,17 +98,32 @@ test('first visit: connect form imports games from chess.com', async ({ page }) 
   await expect(page.locator('[data-game-id]')).not.toHaveCount(0);
 });
 
-test('home: Today plan and skill focus', async ({ page }) => {
+async function showDetails(page: Page) {
+  await page.getByRole('button', { name: 'Show details', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Hide details', exact: true })).toHaveAttribute('aria-expanded', 'true');
+}
+
+test('home: one next step and one weekly tip, with the full plan on demand', async ({ page }) => {
   await seed(page);
   await upgraded(page);
   await openTab(page, 'Home');
+  const next = page.getByRole('region', { name: 'Your next step' });
+  await expect(next.getByRole('link')).toHaveCount(1);
+  await expect(page.getByRole('main').locator('.btn-primary')).toHaveCount(1);
+  await expect(page.getByText(/When you’re behind, look for a check/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recent games' })).toHaveCount(0);
   const today = page.locator('section', { has: page.getByRole('heading', { name: 'Today', exact: true }) });
+  await expect(today).toHaveCount(0);
+  await showDetails(page);
   await expect(today).toBeVisible();
   await expect(today.getByRole('listitem').first()).toBeVisible();
-  // The skill profile is ready with 20 analysed rapid games, so the focus card replaces "on its way".
+  await expect(page.getByRole('heading', { name: 'Recent games' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Change', exact: true })).toBeVisible();
-
-  await today.getByRole('button', { name: /Start|Continue/ }).click();
+  const destination = await today.getByRole('link').first().getAttribute('href');
+  await expect(next.getByRole('link')).toHaveAttribute('href', destination!);
+  await page.getByRole('button', { name: 'Hide details' }).click();
+  await expect(today).toBeHidden();
+  await next.getByRole('link').click();
   await expect(page).not.toHaveURL(/#\/$/);
 });
 
@@ -130,6 +145,7 @@ test('weekly focus: a zero baseline is not a 100% improvement, even without a ne
   await expect(page.getByText(/15 games restored/)).toBeVisible();
   await upgraded(page);
   await openTab(page, 'Home');
+  await showDetails(page);
   await expect(page.getByText(/0 of 4 before, 0 of 3 during the focus/)).toBeVisible();
   await expect(page.getByText(/no drop to measure/)).toBeVisible();
   await expect(page.getByText(/down 100%/)).toHaveCount(0);
@@ -320,6 +336,7 @@ test('focus Train and Today open the same drill, even with no personal positions
   await seed(page);
   await upgraded(page);
   await openTab(page, 'Home');
+  await showDetails(page);
   const drill = page.getByRole('link', { name: /Focus drill 0\/8 · Lichess puzzles/ });
   await expect(drill).toBeVisible();
   await page.getByRole('main').getByRole('link', { name: 'Train', exact: true }).click();
@@ -333,17 +350,21 @@ test('focus Train and Today open the same drill, even with no personal positions
   await page.getByRole('button', { name: /Next puzzle/ }).click();
   await expect(page.getByText('Focus drill: Defending · 1/8')).toBeVisible();
   await page.getByRole('banner').getByRole('button', { name: /^Back/ }).click();
+  await showDetails(page);
   await page.getByRole('link', { name: /Focus drill 1\/8/ }).click();
   await expect(page.getByText('Focus drill: Defending · 1/8')).toBeVisible();
   await page.getByRole('banner').getByRole('button', { name: /^Back/ }).click();
   await page.getByRole('button', { name: 'Change', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: /^Opening/ }).click();
+  await showDetails(page);
   await expect(page.getByRole('link', { name: /Focus drill 0\/8/ })).toBeVisible();
 });
 
 test('focus drill: tops up with Lichess puzzles and plays one', async ({ page }) => {
   await seed(page);
+  await upgraded(page);
   await openTab(page, 'Home');
+  await showDetails(page);
   const today = page.locator('section', { has: page.getByRole('heading', { name: 'Today', exact: true }) });
   await expect(today.getByText('Focus drill')).toBeVisible();
   // This player has plenty of their own middlegame positions; pick an area with few, so the drill needs Lichess puzzles.
@@ -395,6 +416,7 @@ test('focus drill: tops up with Lichess puzzles and plays one', async ({ page })
   await page.getByRole('button', { name: /Next puzzle/ }).click();
   // The Lichess puzzle counts towards today's drill. Puzzles are full screen: back goes Home.
   await page.getByRole('banner').getByRole('button', { name: /^Back/ }).click();
+  await showDetails(page);
   await expect(page.getByRole('link', { name: /Focus drill 1\/\d+/ })).toBeVisible();
 });
 
@@ -705,16 +727,25 @@ test('AI coach: a weekly note on Home, written once a week', async ({ page, cont
   await seed(page);
   // Without a key there is no note.
   await openTab(page, 'Home');
+  await showDetails(page);
   await expect(page.getByText('This week', { exact: true })).toHaveCount(0);
 
-  await page.evaluate(() => localStorage.setItem('coach-groq-key', 'gsk_test'));
+  // Enable the mock only on the next page load. The old page must not see the key while
+  // its details are still open and start a request that the reload would interrupt.
+  await page.addInitScript(() => localStorage.setItem('coach-groq-key', 'gsk_test'));
   await page.reload();
+  await expect(page.getByRole('button', { name: 'Show details' })).toBeVisible();
+  expect(asked).toHaveLength(0);
+  await showDetails(page);
+  await page.getByRole('button', { name: 'Hide details' }).click();
+  await showDetails(page);
   await expect(page.getByText('A busy week: your score went up.')).toBeVisible();
   expect(asked).toHaveLength(1);
   expect(asked[0]).toContain('thisWeek');
   expect(asked[0]).not.toContain(USERNAME);
   // Saved: opening Home again doesn't ask again.
   await page.reload();
+  await showDetails(page);
   await expect(page.getByText('A busy week: your score went up.')).toBeVisible();
   expect(asked).toHaveLength(1);
 });
@@ -787,6 +818,8 @@ test("Today: a game review counts once you've reached its end, not when you open
   await page.clock.setFixedTime(newest + 86_400_000);
   await seed(page);
   await openTab(page, 'Home');
+  await expect(page.getByRole('link', { name: 'Review key moments' })).toBeVisible();
+  await showDetails(page);
   const today = page.locator('section', { has: page.getByRole('heading', { name: 'Today', exact: true }) });
   const first = today.getByRole('listitem').first();
   await expect(first).toContainText('Review your game');
@@ -797,6 +830,7 @@ test("Today: a game review counts once you've reached its end, not when you open
   await first.click();
   await expect(page.getByRole('button', { name: 'Next key' }).filter({ visible: true }).first()).toBeVisible();
   await page.goto('./#/');
+  await showDetails(page);
   await expect(title).not.toHaveClass(/line-through/);
 
   // Step through to the end: done.
@@ -805,6 +839,7 @@ test("Today: a game review counts once you've reached its end, not when you open
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('button', { name: 'Summary' }).filter({ visible: true }).first()).toBeVisible();
   await page.goto('./#/');
+  await showDetails(page);
   await expect(today.getByRole('listitem').first().locator('span.block').first()).toHaveClass(/line-through/);
 });
 
@@ -862,21 +897,28 @@ test('review: after a retry, step through the lines and come back to it', async 
   await expect(page.getByText(/^The best move was /).filter({ visible: true })).toBeVisible();
 });
 
-test('weaknesses: the top three, with moments from your games, training and focus', async ({ page }) => {
+test('weaknesses: one habit, a real game example and a drill, with the other areas behind details', async ({ page }) => {
   await seed(page);
+  await upgraded(page);
   await openTab(page, 'Weaknesses');
-  // Three ranked cards, each with a way to train it (or a tip for time management).
-  const cards = page.locator('section', { has: page.getByText('In your games', { exact: true }) });
-  await expect(cards).toHaveCount(3);
-  await expect(cards.first().getByText('In training', { exact: true })).toBeVisible();
-  // A moment from your games opens the review, with the way back named.
-  await cards.first().getByRole('link', { name: /^\d+\.{1,3}\S+/ }).first().click();
+  const habit = page.getByRole('region', { name: 'One habit to practise' });
+  await expect(habit.getByRole('heading')).toHaveText('Defending');
+  await expect(habit.getByRole('img', { name: /^Chess position/ })).toHaveCount(1);
+  await expect(page.getByText('The other areas')).toHaveCount(0);
+  await expect(habit.getByRole('link', { name: 'Start focus drill' })).toHaveAttribute('href', /session=today&part=drill/);
+  // This area has only inaccuracies in the fixture. They still make useful examples.
+  await habit.getByRole('link', { name: /See the move/ }).click();
+  await expect(page).toHaveURL(/#\/game\/.*ply=\d+/);
   await page.getByRole('button', { name: 'Back to Weaknesses' }).filter({ visible: true }).click();
-  // Making another area the focus moves the "this week's focus" chip there.
-  const other = cards.filter({ has: page.getByRole('button', { name: 'Make it my focus' }) }).first();
-  const area = await other.getByRole('heading').innerText();
-  await other.getByRole('button', { name: 'Make it my focus' }).click();
-  await expect(cards.filter({ hasText: area }).getByText("this week's focus")).toBeVisible();
+  await showDetails(page);
+  await expect(page.getByText('In training', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Set focus: Time management' }).click();
+  await expect(habit.getByRole('heading')).toHaveText('Time management');
+  await expect(habit.getByText(/Check your clock every five moves/)).toBeVisible();
+  await expect(habit.getByRole('link', { name: /Review clock/ })).toBeVisible();
+  await expect(page.getByText('The other areas')).toHaveCount(0);
+  await openTab(page, 'Home');
+  await expect(page.getByText(/Check your clock every five moves/)).toBeVisible();
   // Insights is still there, under More.
   await openTab(page, 'Insights');
   await expect(page.getByRole('tab', { name: 'Skills' })).toBeVisible();
@@ -1064,7 +1106,9 @@ test('review: explanations say what the reply does and what the better move does
 
 test('weaknesses: a deep look at your last losses, with what to focus on and the games', async ({ page }) => {
   await seed(page);
+  await upgraded(page);
   await openTab(page, 'Weaknesses');
+  await showDetails(page);
   await page.getByRole('link', { name: /Your last losses/ }).click();
   await expect(page).toHaveURL(/#\/losses/);
   await expect(page.getByText('What they have in common')).toBeVisible();
@@ -1087,9 +1131,10 @@ test('weaknesses: a deep look at your last losses, with what to focus on and the
   await expect.poll(async () => ((await readPuzzles(page)) as unknown as { doneAt?: number }[]).filter((p) => p.doneAt).length).toBe(1);
 });
 
-test('home: your last game leads, with its decisive moment and its puzzles', async ({ page }) => {
+test('home: details keep the decisive moment and puzzles from your last game', async ({ page }) => {
   await seed(page);
   await openTab(page, 'Home');
+  await showDetails(page);
   const card = page.getByRole('region', { name: 'Your last game' });
   // The move it turned on is the headline.
   await expect(card.getByRole('heading', { name: /^\d+\.+\S+$/ })).toBeVisible();
@@ -1100,6 +1145,7 @@ test('home: your last game leads, with its decisive moment and its puzzles', asy
   await expect(page).toHaveURL(/#\/game\/.*ply=\d+/);
   await page.getByRole('button', { name: 'Back to Home' }).filter({ visible: true }).click();
   // Its puzzles, labelled as this game's.
+  await showDetails(page);
   await card.getByRole('link', { name: /Puzzles from it \(\d+\)/ }).click();
   await expect(page.getByRole('button', { name: /From your last game/ })).toBeVisible();
   await expect(page.getByText(/to move$/)).toBeVisible();

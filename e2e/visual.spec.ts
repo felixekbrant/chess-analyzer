@@ -24,6 +24,18 @@ async function ready(page: Page) {
 const shot = (page: Page, name: string) =>
   expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true, animations: 'disabled', maxDiffPixelRatio: 0.01, timeout: 15_000 });
 
+test('simplified coaching screens', async ({ page }) => {
+  await ready(page);
+  await page.goto('./#/');
+  await page.getByRole('region', { name: 'Your next step' }).waitFor();
+  await page.getByRole('link', { name: 'Defending', exact: true }).waitFor();
+  await shot(page, 'home');
+
+  await page.goto('./#/weaknesses');
+  await page.getByRole('link', { name: 'Start focus drill' }).waitFor();
+  await shot(page, 'weaknesses');
+});
+
 test('screens', async ({ page }) => {
   test.setTimeout(120_000);
   await ready(page);
@@ -31,12 +43,6 @@ test('screens', async ({ page }) => {
   await page.locator('[data-game-id]').first().waitFor();
   await shot(page, 'games');
 
-  await page.goto('./#/');
-  await page.getByRole('heading', { name: 'Today' }).waitFor();
-  await page.waitForTimeout(800);
-  await shot(page, 'home');
-
-  await page.goto('./#/games');
   await page.locator('[data-game-id]').first().click();
   await page.getByRole('button', { name: 'Start review' }).waitFor();
   await shot(page, 'summary');
@@ -50,11 +56,6 @@ test('screens', async ({ page }) => {
   await page.getByText(/last \d+ rapid games/).waitFor();
   await page.waitForTimeout(800);
   await shot(page, 'insights-skills');
-
-  await page.goto('./#/weaknesses');
-  await page.getByRole('heading', { name: 'The other areas' }).waitFor();
-  await page.waitForTimeout(800);
-  await shot(page, 'weaknesses');
 
   await page.goto('./#/openings');
   await page.getByRole('heading', { name: 'As White' }).waitFor();
