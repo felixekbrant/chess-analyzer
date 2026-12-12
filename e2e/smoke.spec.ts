@@ -3,6 +3,8 @@ import { SEED_FILE, USERNAME, mockChessCom, openTab, pick, seed, upgraded } from
 import { readFileSync } from 'node:fs';
 import { Chess } from 'chess.js';
 import { SOLUTION_VERSION } from '../src/lib/training/puzzles';
+import { ANALYSIS_MODEL } from '../src/lib/analysis/analyzeGame';
+import type { StoredGame } from '../src/lib/types';
 
 // Click-through tests of the main flows at phone size. Every test starts with an empty browser;
 // most load e2e/fixtures/seed.json (29 analysed games) first. chess.com is answered from fixtures.
@@ -108,6 +110,31 @@ test('home: Today plan and skill focus', async ({ page }) => {
 
   await today.getByRole('button', { name: /Start|Continue/ }).click();
   await expect(page).not.toHaveURL(/#\/$/);
+});
+
+test('weekly focus: a zero baseline is not a 100% improvement, even without a next focus', async ({ page }) => {
+  const backup = JSON.parse(readFileSync(SEED_FILE, 'utf8'));
+  // In these games the last three chances to convert were all clean and no area ranks above typical.
+  const games = (backup.games as StoredGame[]).filter((g) => g.timeClass === 'rapid').sort((a, b) => a.endTime - b.endTime).slice(0, 15);
+  backup.games = games;
+  const startedAt = games[12].endTime;
+  const current = {
+    area: 'converting', before: 0, startedAt, until: startedAt + 7 * 86400000, manual: true, extended: false,
+    baseline: { games: 4, mistakes: 0, model: ANALYSIS_MODEL, timeClass: 'rapid' },
+  };
+  backup.kv.push({ key: 'focus', value: { history: [], current } });
+  await page.goto('./#/settings');
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'focus.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)),
+  });
+  await expect(page.getByText(/15 games restored/)).toBeVisible();
+  await upgraded(page);
+  await openTab(page, 'Home');
+  await expect(page.getByText(/0 of 4 before, 0 of 3 during the focus/)).toBeVisible();
+  await expect(page.getByText(/no drop to measure/)).toBeVisible();
+  await expect(page.getByText(/down 100%/)).toHaveCount(0);
+  await page.getByRole('link', { name: /Choose a focus/ }).click();
+  await expect(page).toHaveURL(/#\/weaknesses/);
 });
 
 test('game review: summary, walkthrough and the line viewer', async ({ page }) => {

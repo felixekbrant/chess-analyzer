@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { AnalyzedGame } from '../insights/compute';
 import type { GameSummary, SummaryMove } from '../insights/summary';
-import { SKILL_AREAS, areaOf, gameAreaCosts, skillProfile, type SkillArea } from '../insights/skills';
+import { SKILL_AREAS, areaOf, areaSample, gameAreaCosts, skillProfile, type SkillArea } from '../insights/skills';
 import { skillEstimate, skillLevel, typicalCost } from '../insights/baselines';
-import { chooseFocus, rankAreas, updateFocus, type AreaRank, type FocusStore } from '../training/focus';
+import { canCompare, chooseFocus, rankAreas, updateFocus, type AreaRank, type FocusStore } from '../training/focus';
 import { buildToday, currentStreak, dateKey, nextStreak, progressFor } from '../training/today';
 import type { Motif, StoredGame } from '../types';
 import { mainTimeClass } from '../../hooks/useSkills';
@@ -135,9 +135,64 @@ describe('weekly focus', () => {
     const same = [...history, ...Array.from({ length: 4 }, (_, i) => game([mv({ phase: 'endgame', winLoss: 20 })], {}, t0 + (i + 1) * DAY))];
     const s3 = updateFocus(s1, rank(['endgame', 'opening']), same, t0 + 8 * DAY);
     expect(s3.current).toMatchObject({ area: 'endgame', extended: true });
-    const s4 = updateFocus(s3, rank(['endgame', 'opening']), same, t0 + 15 * DAY);
+    const unchanged = updateFocus(s3, rank(['endgame', 'opening']), same, t0 + 15 * DAY);
+    expect(unchanged.last).toBeUndefined();
+    expect(unchanged.current?.checkedGames).toBe(4);
+    const extra = game([mv({ phase: 'endgame', winLoss: 20 })], {}, t0 + 10 * DAY);
+    const s4 = updateFocus(s3, rank(['endgame', 'opening']), [...same, extra], t0 + 15 * DAY);
     expect(s4.last).toMatchObject({ area: 'endgame', improved: false });
     expect(s4.current?.area).toBe('opening');
+  });
+
+  it('does not award improvement for 0 → 0, a sparse baseline or an unverified backup', () => {
+    const clean = Array.from({ length: 3 }, () => game([mv({ phase: 'endgame', winLoss: 0 })]));
+    const during = clean.map((a) => game(a.moves, {}, t0));
+    const zero = chooseFocus({ history: [] }, 'endgame', clean, t0);
+    const sparse = chooseFocus({ history: [] }, 'endgame', history.slice(0, 2), t0);
+    const legacy = { ...zero, current: { ...zero.current!, before: 20, baseline: undefined } };
+    for (const state of [zero, sparse, legacy]) {
+      const next = updateFocus(state, [], during, t0 + 7 * DAY);
+      expect(next.last?.after).toBe(0);
+      expect(next.last?.improved).toBeUndefined();
+      expect(canCompare(next.last!)).toBe(false);
+      expect(next.current).toBeUndefined();
+    }
+  });
+
+  it('uses only the original control and relevant games inside the focus window, even on a late visit', () => {
+    const state = chooseFocus({ history: [] }, 'endgame', history, t0);
+    const clean = mv({ phase: 'endgame', winLoss: 0 });
+    const rapid = Array.from({ length: 5 }, () => game([clean], { timeClass: 'rapid' }, t0));
+    const other = Array.from({ length: 5 }, () => game([mv()], {}, t0));
+    const inside = [game([clean], {}, t0), game([clean], {}, t0 + 2 * DAY)];
+    const late = game([mv({ phase: 'endgame', winLoss: 90 })], {}, t0 + 7 * DAY);
+    const all = [...rapid, ...other, ...inside, late];
+    const waiting = updateFocus(state, [], rapid, t0 + 12 * DAY, all);
+    expect(waiting.last).toBeUndefined();
+    expect(waiting.current?.checkedGames).toBe(2);
+    const third = game([mv({ phase: 'endgame', winLoss: 6 })], {}, t0 + 3 * DAY);
+    const done = updateFocus(state, [], rapid, t0 + 12 * DAY, [...all, third]);
+    expect(done.last).toMatchObject({
+      endedAt: t0 + 7 * DAY, improved: true, after: 2,
+      baseline: { timeClass: 'blitz', games: 20, mistakes: 20 }, sample: { games: 3, mistakes: 1 },
+    });
+    expect(updateFocus(done, rank(['endgame']), rapid, t0 + 12 * DAY)).toBe(done);
+    const recent = game([clean], {}, t0 + 13 * DAY);
+    expect(updateFocus(done, rank(['endgame']), [recent], t0 + 14 * DAY).current?.area).toBe('endgame');
+  });
+
+  it('requires a relevant position or clock evidence even in games with no errors', () => {
+    const games = [
+      game([mv({ phase: 'opening', winBefore: 80 })]),
+      game([mv({ winBefore: 80, winLoss: 0 })]),
+      game([mv({ winBefore: 27, clock: 0 })]),
+      game([mv({ clock: 20 })], { timeClass: 'daily' }),
+    ];
+    expect(areaSample(games, 'converting')).toEqual({ games: 1, mistakes: 0, cost: 0 });
+    expect(areaSample(games, 'defending').games).toBe(1);
+    expect(areaSample(games, 'time').games).toBe(1);
+    expect(areaSample(games, 'endgame').games).toBe(0);
+    expect(areaSample(games, 'blunder_check').games).toBe(4);
   });
 
   it('waits for games before judging, and lets you choose', () => {

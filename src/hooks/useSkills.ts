@@ -73,15 +73,16 @@ export function useSkills(games: StoredGame[], ag: AnalyzedGame[], manageFocus =
 
   useEffect(() => {
     if (!manageFocus || !stored || !data.ready || !upToDate) return;
-    if (updateFocus(stored, data.ranked, data.ag) === stored) return;
+    const now = Date.now();
+    if (updateFocus(stored, data.ranked, data.ag, now, ag) === stored) return;
     // Update what's stored now, not the copy read earlier: a focus you just picked yourself
     // ("Change") must not be overwritten by an update computed from the old one.
     void db.transaction('rw', db.kv, async () => {
       const latest = ((await db.kv.get(FOCUS_KEY))?.value as FocusStore | undefined) ?? EMPTY_FOCUS;
-      const next = updateFocus(latest, data.ranked, data.ag);
+      const next = updateFocus(latest, data.ranked, data.ag, now, ag);
       if (next !== latest) await saveFocus(latest, next);
     });
-  }, [stored, data, manageFocus, upToDate]);
+  }, [stored, data, ag, manageFocus, upToDate]);
 
   return { ...data, focus: stored ?? EMPTY_FOCUS };
 }

@@ -120,6 +120,11 @@ export function areaOf(m: AreaMove, timed = true): SkillArea | null {
   if (has(BLUNDER)) return 'blunder_check';
   if (has(OPP_TACTICS)) return 'opp_tactics';
   if (m.classification === 'miss' || has(CHANCES)) return 'chances';
+  return positionArea(m);
+}
+
+/** The situation faced, independent of whether the player made an error. */
+function positionArea(m: AreaMove): SkillArea {
   if (m.phase === 'opening') return 'opening';
   if (m.winBefore >= 70) return 'converting';
   if (m.winBefore <= 30) return 'defending';
@@ -252,7 +257,18 @@ export function skillProfile(ag: AnalyzedGame[], window = 50): SkillProfile {
   return { games: games.length, total, stats };
 }
 
-/** Average cost in one area over a set of games (used to judge a weekly focus). */
-export function areaCost(ag: AnalyzedGame[], area: SkillArea): number {
-  return mean(ag.map((a) => gameAreaCosts(forSkills(a))[area]));
+/** Clean games count only if there was an opportunity to exercise the skill. */
+export function areaSample(ag: AnalyzedGame[], area: SkillArea) {
+  const costs: number[] = [];
+  for (const a of ag) {
+    const g = forSkills(a);
+    if (area === 'time') {
+      if (!g.timed || (!g.lostOnTime && !a.moves.some((m) => m.clock != null))) continue;
+    } else if (area === 'blunder_check' || area === 'opp_tactics' || area === 'chances') {
+      // Tactical motifs are only tagged on errors, so filtering by them would exclude clean games.
+      if (!a.moves.length) continue;
+    } else if (!a.moves.some((m) => positionArea(m) === area)) continue;
+    costs.push(gameAreaCosts(g)[area]);
+  }
+  return { cost: mean(costs), games: costs.length, mistakes: costs.filter((n) => n > 0).length };
 }

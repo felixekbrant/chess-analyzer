@@ -72,7 +72,7 @@ export default function Dashboard() {
           {lastGame && <LastGameCard a={lastGame} />}
           <TodayCard quiet={!!lastGame && !lastGame.game.reviewedAt} games={games} />
           <WeeklyNoteCard games={games} ag={ag} focus={skills.ready ? skills.focus.current?.area : undefined} />
-          {skills.ready && skills.focus.current ? (
+          {skills.ready ? (
             <FocusCard store={skills.focus} ranked={skills.ranked} ag={skills.ag} rating={skills.rating} timeClass={skills.timeClass} />
           ) : (
             <ProfilePending analysed={skills.ag.length} timeClass={skills.timeClass} />

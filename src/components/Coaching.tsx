@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/schema';
 import { SKILL_META, type SkillStat } from '../lib/insights/skills';
-import { focusDay, FOCUS_DAYS, type AreaRank, type FocusStore } from '../lib/training/focus';
+import { canCompare, focusDay, FOCUS_DAYS, MIN_FOCUS_GAMES, type AreaRank, type FocusResult, type FocusStore } from '../lib/training/focus';
 import {
   pickFocus,
   STREAK_KEY,
@@ -186,6 +186,26 @@ export function Comparison({ r, rating, timeClass }: { r: AreaRank; rating?: num
   );
 }
 
+function FocusRecap({ result }: { result: FocusResult }) {
+  const { baseline, sample, before, after } = result;
+  const comparable = canCompare(result);
+  return (
+    <div className="rounded-lg bg-[var(--panel-2)] p-2.5 text-sm mb-3">
+      <strong>Last focus: {SKILL_META[result.area].label}</strong>
+      {baseline && sample && (
+        <p>Games with mistakes in this area ({baseline.timeClass}): {baseline.mistakes} of {baseline.games} before, {sample.mistakes} of {sample.games} during the focus.</p>
+      )}
+      {comparable ? (
+        <p>Win chance lost per relevant game: {fmt(before)}% → {fmt(after)}%{result.improved ? ' — lower in this sample.' : '.'}</p>
+      ) : before === 0 && baseline && baseline.games >= MIN_FOCUS_GAMES ? (
+        <p>No loss in the earlier games, so there’s no drop to measure.</p>
+      ) : (
+        <p>Not enough comparable games to measure a change.</p>
+      )}
+    </div>
+  );
+}
+
 /** This week's focus, with why it was picked and a way to change it. */
 export function FocusCard({
   store,
@@ -203,10 +223,17 @@ export function FocusCard({
   const [picking, setPicking] = useState(false);
   const [showTip, setShowTip] = useState(false);
   const f = store.current;
-  const last = store.last && Date.now() - store.last.endedAt < 3 * 86400000 ? store.last : undefined;
-  if (!f) return null;
+  const last = store.last && Date.now() - (store.last.recordedAt ?? store.last.endedAt) < 3 * 86400000 ? store.last : undefined;
+  const recap = last && <FocusRecap result={last} />;
+  if (!f) return (
+    <section className="panel p-4">
+      {recap}
+      <Link className="font-semibold hover:underline" to="/weaknesses">Choose a focus from your weaknesses ›</Link>
+    </section>
+  );
   const meta = SKILL_META[f.area];
-  const r = ranked.find((x) => x.area === f.area);
+  const control = f.baseline?.timeClass ?? timeClass;
+  const r = control === timeClass ? ranked.find((x) => x.area === f.area) : undefined;
   // Insights leads with the area that costs the most; when that isn't the focus, say why.
   const biggest = ranked.filter((x) => x.verdict === 'worse').sort((a, b) => b.excess - a.excess)[0];
   const why =
@@ -218,24 +245,7 @@ export function FocusCard({
 
   return (
     <section className="panel p-4">
-      {last && (
-        <div
-          className="rounded-lg p-2.5 text-sm mb-3"
-          style={{ background: last.improved ? 'color-mix(in srgb, var(--brass) 16%, var(--panel))' : 'var(--panel-2)' }}
-        >
-          {last.improved ? (
-            <>
-              Nice! {SKILL_META[last.area].label}: down {Math.round((1 - last.after / Math.max(0.01, last.before)) * 100)}% ({fmt(last.before)} →{' '}
-              {fmt(last.after)} per game). On to the next one.
-            </>
-          ) : (
-            <>
-              {SKILL_META[last.area].label} hasn't improved much yet ({fmt(last.before)} → {fmt(last.after)} per game). Let's work on something else for a
-              while and come back to it.
-            </>
-          )}
-        </div>
-      )}
+      {recap}
       {/* A slim strip under Today: the area, you vs typical as one small bar, and Train. */}
       <div className="flex items-center gap-3">
         <span className="w-10 h-10 rounded-xl bg-[var(--panel-2)] text-[var(--felt)] flex items-center justify-center shrink-0">
@@ -284,7 +294,14 @@ export function FocusCard({
           </button>
         </div>
       </div>
-      {why && <p className="muted text-xs mt-2.5">{why}</p>}
+      {f.checkedGames !== undefined ? (
+        <p className="muted text-xs mt-2.5">
+          At the last check, {f.checkedGames} relevant {control} {f.checkedGames === 1 ? 'game' : 'games'}.
+          {f.checkedGames < MIN_FOCUS_GAMES ? ` Need at least ${MIN_FOCUS_GAMES} to compare.` : ' Waiting for new games before checking again.'}
+        </p>
+      ) : control !== timeClass ? (
+        <p className="muted text-xs mt-2.5">This focus tracks your {control} games.</p>
+      ) : why && <p className="muted text-xs mt-2.5">{why}</p>}
       {showTip && <p className="text-sm mt-3">{meta.tip}</p>}
       <Sheet open={picking} onClose={() => setPicking(false)} title="Choose your focus">
         <div className="grid gap-1">

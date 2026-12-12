@@ -1,20 +1,33 @@
 import type { AnalyzedGame } from '../insights/compute';
 import { SPREAD, skillEstimate, typicalCost, type LevelEstimate } from '../insights/baselines';
-import { SKILL_META, areaCost, type SkillArea, type SkillProfile } from '../insights/skills';
+import { SKILL_META, areaSample, type SkillArea, type SkillProfile } from '../insights/skills';
+import { ANALYSIS_MODEL } from '../analysis/analyzeGame';
 
 const DAY = 86400000;
 export const FOCUS_DAYS = 7;
-/** Games needed in a focus week before it can be judged. */
-const MIN_GAMES = 3;
-/** "Clearly better": the area's cost dropped by at least this share. */
+/** Relevant games needed on each side before comparing the two samples. */
+export const MIN_FOCUS_GAMES = 3;
+/** Move to another area when the cost in this sample is at most 80% of its baseline. */
 const IMPROVED = 0.8;
+
+interface Baseline {
+  timeClass: string;
+  model: number;
+  games: number;
+  /** Games with at least one error in this area, not the number of moves. */
+  mistakes: number;
+}
 
 export interface FocusState {
   area: SkillArea;
   startedAt: number;
   until: number;
-  /** Cost per game in the area over the 20 games before the focus started. */
+  /** Cost per relevant game among the 20 games before the focus started. */
   before: number;
+  /** Older backups lack the evidence needed for a comparison. */
+  baseline?: Baseline;
+  /** Number of eligible games at the last check, when waiting for more. */
+  checkedGames?: number;
   /** Already given a second week. */
   extended: boolean;
   /** Picked by the user rather than the app. */
@@ -27,12 +40,16 @@ export interface FocusResult {
   endedAt: number;
   before: number;
   after: number;
-  improved: boolean;
+  /** No verdict when the samples can't be compared. */
+  improved?: boolean;
+  baseline?: Baseline;
+  sample?: Pick<Baseline, 'games' | 'mistakes'>;
+  recordedAt?: number;
 }
 
 export interface FocusStore {
   current?: FocusState;
-  /** The most recently finished focus, for the "nice, down 35%" card. */
+  /** The most recently finished focus, including its sample sizes. */
   last?: FocusResult;
   history: FocusResult[];
 }
@@ -89,8 +106,16 @@ export function rankAreas(profile: SkillProfile, timeClass: string, rating: numb
 }
 
 function start(area: SkillArea, now: number, ag: AnalyzedGame[], manual: boolean): FocusState {
-  const prior = ag.filter((a) => a.game.endTime < now).slice(-20);
-  return { area, startedAt: now, until: now + FOCUS_DAYS * DAY, before: areaCost(prior, area), extended: false, manual };
+  const timeClass = ag.at(-1)?.game.timeClass;
+  const prior = ag.filter((a) => a.game.timeClass === timeClass && a.game.endTime < now).slice(-20);
+  const { cost, games, mistakes } = areaSample(prior, area);
+  const baseline = timeClass ? { timeClass, model: ANALYSIS_MODEL, games, mistakes } : undefined;
+  return { area, startedAt: now, until: now + FOCUS_DAYS * DAY, before: cost, baseline, extended: false, manual };
+}
+
+export function canCompare(result: FocusResult): boolean {
+  return result.baseline?.model === ANALYSIS_MODEL && result.baseline.games >= MIN_FOCUS_GAMES &&
+    (result.sample?.games ?? 0) >= MIN_FOCUS_GAMES && result.before > 0;
 }
 
 /**
@@ -98,24 +123,38 @@ function start(area: SkillArea, now: number, ag: AnalyzedGame[], manual: boolean
  * during it: clearly better, or already extended once, and the next area is picked; otherwise
  * it gets one more week. Returns the same object when nothing changed.
  */
-export function updateFocus(store: FocusStore, ranked: AreaRank[], ag: AnalyzedGame[], now = Date.now()): FocusStore {
+export function updateFocus(store: FocusStore, ranked: AreaRank[], ag: AnalyzedGame[], now = Date.now(), allGames = ag): FocusStore {
   const pick = (exclude?: SkillArea) => ranked.find((r) => r.score > 0 && r.area !== exclude)?.area;
   const cur = store.current;
   if (!cur) {
-    const area = pick();
+    // Do not immediately pick the just-completed focus again on the next live-query update.
+    const last = store.last;
+    const hasNewGames = last && (ag.at(-1)?.game.endTime ?? 0) > (last.recordedAt ?? last.endedAt);
+    const area = pick(hasNewGames ? undefined : last?.area);
     return area ? { ...store, current: start(area, now, ag, false) } : store;
   }
   if (now < cur.until) return store;
 
-  const during = ag.filter((a) => a.game.endTime >= cur.startedAt);
-  // Not enough games played this week to tell: give it another week without counting it.
-  if (during.length < MIN_GAMES) return { ...store, current: { ...cur, until: now + FOCUS_DAYS * DAY } };
+  // The most-played time control may have changed. A late visit must not move the cutoff.
+  const timeClass = cur.baseline?.timeClass ?? ag.at(-1)?.game.timeClass;
+  const during = allGames.filter(({ game }) => game.timeClass === timeClass && game.endTime >= cur.startedAt && game.endTime < cur.until);
+  const sample = areaSample(during, cur.area);
+  const extend = (extended: boolean) => ({
+    ...store,
+    current: { ...cur, checkedGames: sample.games, extended, until: now + FOCUS_DAYS * DAY },
+  });
+  // Don't judge the same games again just because another week has passed.
+  if (sample.games < MIN_FOCUS_GAMES || sample.games <= (cur.checkedGames ?? 0)) return extend(cur.extended);
 
-  const after = areaCost(during, cur.area);
-  const improved = after <= cur.before * IMPROVED;
-  if (!improved && !cur.extended) return { ...store, current: { ...cur, extended: true, until: now + FOCUS_DAYS * DAY } };
-
-  const result: FocusResult = { area: cur.area, startedAt: cur.startedAt, endedAt: now, before: cur.before, after, improved };
+  const result: FocusResult = {
+    area: cur.area, startedAt: cur.startedAt, endedAt: cur.until, recordedAt: now,
+    before: cur.before, baseline: cur.baseline, after: sample.cost,
+    sample: { games: sample.games, mistakes: sample.mistakes },
+  };
+  if (canCompare(result)) {
+    result.improved = sample.cost <= cur.before * IMPROVED;
+    if (!result.improved && !cur.extended) return extend(true);
+  }
   const area = pick(cur.area);
   return { current: area ? start(area, now, ag, false) : undefined, last: result, history: [...store.history, result].slice(-20) };
 }
