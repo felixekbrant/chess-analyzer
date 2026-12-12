@@ -35,6 +35,8 @@ export const MIN_LOSS = 5;
 
 export interface SkillMeta {
   label: string;
+  /** One thing to try on the very next move. */
+  habit: string;
   /** What the area measures, in one line. */
   about: string;
   tip: string;
@@ -45,54 +47,63 @@ export interface SkillMeta {
 export const SKILL_META: Record<SkillArea, SkillMeta> = {
   time: {
     label: 'Time management',
+    habit: 'Check your clock every five moves. Aim to keep half your time for after move 20.',
     about: 'Errors in time trouble or played too fast, and games lost on time while not losing.',
     tip: 'Aim to have at least half your clock left at move 20. Play the opening quickly from memory, save long thinks for captures, sacrifices and pawn breaks, and when you are low on time switch to simple, safe moves.',
     trainable: 0.6,
   },
   blunder_check: {
     label: 'Blunder check',
+    habit: 'Before you move, ask: which piece will I leave undefended?',
     about: 'Pieces left hanging and threats you didn\'t answer.',
     tip: 'Before every move: "after this move, can anything of mine be taken for free?" Check the piece you move and every piece it stops defending, and ask what your opponent\'s last move threatens.',
     trainable: 1,
   },
   opp_tactics: {
     label: "Opponent's tactics",
+    habit: 'Picture your move, then look for checks and captures your opponent could play.',
     about: 'Walking into forks, mates, back-rank tricks and other short combinations.',
     tip: 'Before committing to a move, list your opponent\'s forcing replies (checks, captures, threats) and look two moves deep. Watch for knight forks and an unguarded back rank.',
     trainable: 1,
   },
   chances: {
     label: 'Spotting your chances',
+    habit: 'After every reply, ask: what did my opponent just leave undefended?',
     about: 'Missed mates, missed wins of material and not punishing your opponent\'s mistakes.',
     tip: 'After every opponent move, ask "what did that move leave undefended?" and look at all your checks and captures first, even ones that look like sacrifices.',
     trainable: 1,
   },
   opening: {
     label: 'Opening',
+    habit: 'Before moving a piece twice, look for a knight or bishop you can bring into play.',
     about: 'Errors in the first 12 moves.',
     tip: 'Learn the first moves and the ideas of one opening per colour. Out of book: develop, castle and control the centre before going for anything else.',
     trainable: 0.85,
   },
   converting: {
     label: 'Converting advantages',
+    habit: 'When you’re ahead, look for a safe trade that takes away your opponent’s best threat.',
     about: 'Errors while you were clearly winning.',
     tip: 'When you are ahead: trade pieces (not pawns), take away your opponent\'s counterplay and checks, and prefer safe moves over flashy ones.',
     trainable: 0.8,
   },
   defending: {
     label: 'Defending',
+    habit: 'When you’re behind, look for a check or a threat before trading pieces.',
     about: 'Errors while you were clearly worse, which turn a bad position into a lost one.',
     tip: 'When worse: keep pieces on, create threats, and make your opponent find the hard moves. Look for checks and for fortresses before resigning yourself to a loss.',
     trainable: 0.75,
   },
   endgame: {
     label: 'Endgame',
+    habit: 'When the queens are gone, look for a safe way to bring your king closer to the action.',
     about: 'Errors after most pieces are off the board.',
     tip: 'Activate your king as soon as the queens are off. Learn the basics: opposition and key squares in king and pawn endings, and the Lucena and Philidor positions in rook endings.',
     trainable: 0.8,
   },
   middlegame: {
     label: 'Middlegame play',
+    habit: 'In a quiet position, find your least active piece and give it a better square.',
     about: 'Quieter errors in balanced middlegames: plans, structure and piece placement.',
     tip: 'When there is no tactic, improve your worst piece, keep your pawns healthy and your king safe. In the review, look at the engine\'s plan rather than just its first move.',
     trainable: 0.6,

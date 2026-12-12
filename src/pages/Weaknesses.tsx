@@ -4,14 +4,18 @@ import { PLAYOUTS_KEY, conversionStats, playHref, type Playout } from '../lib/pl
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/schema';
 import { DEFAULT_FILTERS, useInsightData } from '../hooks/useInsightData';
-import { MIN_PROFILE_GAMES, useSkills } from '../hooks/useSkills';
+import { MIN_PROFILE_GAMES, useSkills, type SkillsData } from '../hooks/useSkills';
 import { useSettings } from '../hooks/useStores';
-import { Comparison, compareCost, CostBars, CostKey, TrendChip } from '../components/Coaching';
+import { useDrillStock } from '../hooks/useDrillStock';
+import { CoachingDetails, Comparison, CostBars, CostKey, TrendChip } from '../components/Coaching';
 import { Icon } from '../components/Icon';
 import { MiniBoard } from '../components/MiniBoard';
 import { EmptyState, EMPTY_FENS, PageHeader, Section } from '../components/ui';
-import { SKILL_META, type SkillArea, type SkillStat } from '../lib/insights/skills';
-import { extraCost, type AreaRank } from '../lib/training/focus';
+import { areaOf, SKILL_META, type SkillStat } from '../lib/insights/skills';
+import { moveLabel } from '../lib/insights/lastGame';
+import { opponentName } from '../lib/games/build';
+import { hideBestMove } from '../lib/review/hideBest';
+import type { AreaRank } from '../lib/training/focus';
 import { useLossVerdict } from '../hooks/useLossVerdict';
 import { pickFocus, puzzleArea } from '../lib/training/today';
 import { isSmall } from '../lib/training/puzzles';
@@ -20,47 +24,14 @@ import { backTo } from '../lib/backLink';
 import type { Puzzle } from '../lib/types';
 
 const fmt = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
-const TOP = 3;
 
-/**
- * Weaknesses: what costs you the most compared with players at your rating, moments from your own
- * games that show it, a way to train it, and whether it's getting better, in your games and in
- * training. Built from the skill profile (Insights' Skills tab), focused on the top few.
- */
+/** One habit, the same one as Home, even when the weekly choice isn't ranked first. */
 export default function Weaknesses() {
-  const { games, ag, loading } = useInsightData(DEFAULT_FILTERS);
-  // All games (no filters), so it may also keep the weekly focus up to date, as Home does.
+  const data = useInsightData(DEFAULT_FILTERS);
+  const { games, ag, loading } = data;
   const skills = useSkills(games, ag);
-  const settings = useSettings();
-  const lossVerdict = useLossVerdict(games, ag);
-  const puzzles = useLiveQuery(() => db.puzzles.toArray(), []);
-  const log = useLiveQuery(async () => ((await db.kv.get(PUZZLE_LOG_KEY))?.value as PuzzleTry[] | undefined) ?? [], []);
-  const playouts = useLiveQuery(async () => ((await db.kv.get(PLAYOUTS_KEY))?.value as Playout[] | undefined) ?? [], []);
-
-  // Your puzzles per area (the same set as the Train tab: small positional ones only if turned on).
-  const byArea = useMemo(() => {
-    const m = new Map<SkillArea, Puzzle[]>();
-    for (const p of puzzles ?? []) {
-      if (!settings.smallPuzzles && isSmall(p)) continue;
-      const a = puzzleArea(p);
-      if (a) m.set(a, [...(m.get(a) ?? []), p]);
-    }
-    return m;
-  }, [puzzles, settings.smallPuzzles]);
-
   if (loading) return <div className="skeleton h-64 max-w-3xl mx-auto" />;
-
-  const header = (
-    <PageHeader
-      title="Weaknesses"
-      desktopOnly
-      subtitle={
-        skills.ready
-          ? `What costs you most compared with players at ~${Math.round((skills.rating ?? 1000) / 100) * 100} (${skills.timeClass}), and whether training helps.`
-          : undefined
-      }
-    />
-  );
+  const header = <PageHeader title="Weaknesses" desktopOnly />;
 
   if (!skills.ready) {
     return (
@@ -78,18 +49,112 @@ export default function Weaknesses() {
   const ranked = skills.ranked.filter((r) => r.area !== 'time' || skills.timeClass !== 'daily');
   // The biggest leaks first: worse than typical (score > 0), then the largest costs.
   const worst = [...ranked.filter((r) => r.score > 0), ...ranked.filter((r) => r.score <= 0).sort((a, b) => b.cost - a.cost)];
-  const top = worst.slice(0, TOP);
-  const rest = worst.slice(TOP);
-  const max = Math.max(...ranked.map((r) => Math.max(r.cost, r.typical ?? 0)), 1);
   const focus = skills.focus.current?.area;
+  const lead = worst.find((r) => r.area === focus) ?? worst[0];
+  const stat = skills.profile.stats.find((s) => s.area === lead.area)!;
+  return (
+    <div className="max-w-3xl mx-auto space-y-4 md:pt-4">
+      {header}
+      <HabitCard skills={skills} stat={stat} />
+      <CoachingDetails key={lead.area}>
+        <Breakdown skills={skills} data={data} lead={lead} stat={stat} ranked={worst} />
+      </CoachingDetails>
+    </div>
+  );
+}
 
-  const makeFocus = async (area: SkillArea) => {
-    await pickFocus(area, skills.ag, skills.focus);
-  };
+/** Prefer a recent mistake, but show a smaller slip if those are the only examples. */
+function findExample(skills: SkillsData, stat: SkillStat) {
+  const first = stat.examples.find((e) => e.fen);
+  const recent = skills.ag.slice(-skills.profile.games).reverse();
+  for (const a of recent) {
+    const move = a.moves.find((m) => m.fenBefore && (first
+      ? a.game.id === first.gameId && m.ply === first.ply
+      : areaOf(m, a.game.timeClass !== 'daily') === stat.area));
+    if (move) return { game: a.game, move };
+  }
+}
+
+function HabitCard({ skills, stat }: { skills: SkillsData; stat: SkillStat }) {
+  const area = stat.area;
+  const meta = SKILL_META[area];
+  const active = area === skills.focus.current?.area;
+  const example = findExample(skills, stat);
+  const move = example?.move;
+  const clock = area === 'time';
+  const timeout = clock && !example && skills.ag.slice(-skills.profile.games).reverse().find((a) => a.game.endReason === 'timeout' && a.game.userResult === 'loss');
+  const url = example ? `/game/${encodeURIComponent(example.game.id)}?ply=${example.move.ply + 1}`
+    : timeout ? `/game/${encodeURIComponent(timeout.game.id)}` : undefined;
+  const explain = move && hideBestMove(move.explanation ?? '', move.bestSan).split(/(?<=\.)\s/)[0];
+  return (
+    <section aria-label="One habit to practise" className="panel p-5 sm:p-8 space-y-5">
+      <div>
+        <div className="text-accent flex items-center gap-2 text-xs font-extrabold uppercase tracking-widest">
+          <Icon name="target" size={17} /> {active ? 'This week’s focus' : 'A habit to try'}
+        </div>
+        <h2 className="mt-3 text-2xl sm:text-3xl font-extrabold tracking-tight">{meta.label}</h2>
+        <p className="mt-2 leading-relaxed max-w-prose">{meta.habit}</p>
+      </div>
+      {example && move?.fenBefore && url ? (
+        <Link className="flex items-center gap-4 sm:gap-6 group border-t border-[var(--border)] pt-5" to={url} state={backTo('Weaknesses')}>
+          <div className="w-[34%] sm:w-44 shrink-0 group-hover:brightness-110">
+            <MiniBoard fen={move.fenBefore} orientation={move.color === 'b' ? 'black' : 'white'} highlight={move.uci ? [move.uci.slice(0, 2), move.uci.slice(2, 4)] : []} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm muted truncate">Against {opponentName(example.game)}</p>
+            <p className="font-bold text-lg sm:text-xl mt-1">You played {moveLabel(move)}</p>
+            <p className="muted text-sm sm:text-base mt-1">
+              {clock ? 'Was this a moment to slow down or to save time?' : explain && explain !== 'There was a better move.' ? explain : 'What would you play instead?'}
+            </p>
+            <span className={`inline-flex items-center gap-1 mt-3 text-sm font-bold ${clock && active ? 'btn btn-primary' : 'group-hover:underline'}`}>
+              {clock && active ? 'Review clock' : 'See the move'} <Icon name="next" size={15} />
+            </span>
+          </div>
+        </Link>
+      ) : timeout ? (
+        <p className="muted">You ran out of time against {opponentName(timeout.game)}. Look for where you spent the most time.</p>
+      ) : (
+        <p className="muted text-sm">No recent example in your {skills.timeClass} games yet.</p>
+      )}
+      {!active ? (
+        <button className="btn btn-primary py-3" onClick={() => void pickFocus(area, skills.ag, skills.focus)}>Make it my focus</button>
+      ) : !clock ? <DrillAction /> : timeout && url && (
+        <Link className="btn btn-primary py-3" to={url} state={backTo('Weaknesses')}>Review your clock</Link>
+      )}
+    </section>
+  );
+}
+
+function DrillAction() {
+  const { loading, progress, targets } = useDrillStock(true);
+  if (loading) return <div className="skeleton h-12 sm:w-48" aria-busy="true" />;
+  if (!targets.drill) return <p className="muted">No focus puzzles available right now. Try this habit in your next game.</p>;
+  if (progress.drill >= targets.drill) return <p className="text-accent font-bold">Focus drill complete for today.</p>;
+  return (
+    <Link className="btn btn-primary py-3 px-6 justify-center w-full sm:w-auto text-base" to="/training?session=today&part=drill">
+      {progress.drill ? 'Continue' : 'Start'} focus drill <Icon name="next" size={17} />
+    </Link>
+  );
+}
+
+function Breakdown({ skills, data, lead, stat, ranked }: {
+  skills: SkillsData;
+  data: ReturnType<typeof useInsightData>;
+  lead: AreaRank;
+  stat: SkillStat;
+  ranked: AreaRank[];
+}) {
+  const settings = useSettings();
+  const lossVerdict = useLossVerdict(data.games, data.ag);
+  const puzzles = useLiveQuery(() => db.puzzles.toArray(), []);
+  const log = useLiveQuery(async () => ((await db.kv.get(PUZZLE_LOG_KEY))?.value as PuzzleTry[] | undefined) ?? [], []);
+  const playouts = useLiveQuery(async () => ((await db.kv.get(PLAYOUTS_KEY))?.value as Playout[] | undefined) ?? [], []);
+  const own = useMemo(() => (puzzles ?? []).filter((p) => (settings.smallPuzzles || !isSmall(p)) && puzzleArea(p) === lead.area), [puzzles, settings.smallPuzzles, lead.area]);
+  const max = Math.max(...ranked.map((r) => Math.max(r.cost, r.typical ?? 0)), 1);
 
   return (
-    <div className="max-w-3xl mx-auto space-y-3">
-      {header}
+    <>
+      <WeaknessCard r={lead} s={stat} max={max} rating={skills.rating} timeClass={skills.timeClass} puzzles={own} log={log ?? []} playouts={playouts ?? []} />
       <Link to="/losses" state={backTo('Weaknesses')} className="panel p-3.5 flex items-center gap-3 hover:bg-[var(--panel-2)]">
         <span className="w-9 h-9 rounded-full bg-[var(--panel-2)] grid place-items-center shrink-0">
           <Icon name="target" size={18} />
@@ -106,32 +171,18 @@ export default function Weaknesses() {
           <CostKey rating={skills.rating} />
         </div>
       )}
-      {top.map((r, i) => (
-        <WeaknessCard
-          key={r.area}
-          rank={i + 1}
-          r={r}
-          s={skills.profile.stats.find((x) => x.area === r.area)!}
-          max={max}
-          rating={skills.rating}
-          timeClass={skills.timeClass}
-          isFocus={focus === r.area}
-          puzzles={byArea.get(r.area) ?? []}
-          log={log ?? []}
-          playouts={playouts ?? []}
-          onFocus={() => void makeFocus(r.area)}
-        />
-      ))}
-
       <Section title="The other areas">
         <ul className="divide-y divide-[var(--border)] -my-1">
-          {rest.map((r) => (
+          {ranked.filter((r) => r.area !== lead.area).map((r) => (
             <li key={r.area} className="py-2.5">
-              <div className="flex items-center gap-2 mb-1.5">
+              <div className="flex flex-wrap items-center gap-x-2 mb-1.5">
                 <span className="font-semibold">{SKILL_META[r.area].label}</span>
-                {focus === r.area && <span className="chip">focus</span>}
                 <TrendChip trend={skills.profile.stats.find((x) => x.area === r.area)?.trend} />
-                <span className="ml-auto muted text-xs tabular-nums">{fmt(r.cost)}% / game</span>
+                <button
+                  className="ml-auto text-sm muted underline min-h-11 shrink-0"
+                  aria-label={`Set focus: ${SKILL_META[r.area].label}`}
+                  onClick={() => void pickFocus(r.area, skills.ag, skills.focus)}
+                >Set focus</button>
               </div>
               <CostBars cost={r.cost} typical={r.typical} max={max} verdict={r.verdict} />
             </li>
@@ -145,33 +196,27 @@ export default function Weaknesses() {
           .
         </p>
       </Section>
-    </div>
+    </>
   );
 }
 
 function WeaknessCard({
-  rank,
   r,
   s,
   max,
   rating,
   timeClass,
-  isFocus,
   puzzles,
   log,
-  onFocus,
   playouts,
 }: {
-  rank: number;
   r: AreaRank;
   s: SkillStat;
   max: number;
   rating?: number;
   timeClass: string;
-  isFocus: boolean;
   puzzles: Puzzle[];
   log: PuzzleTry[];
-  onFocus: () => void;
   playouts: Playout[];
 }) {
   const navigate = useNavigate();
@@ -186,36 +231,12 @@ function WeaknessCard({
   const meta = SKILL_META[r.area];
   const tries = areaTries(log, r.area);
   const left = puzzles.filter((p) => !p.doneAt).length;
-  // What the order is built on: how much more than typical you lose, when that's clearly more.
-  const extra = extraCost(r);
 
   return (
-    <section className="panel p-4 space-y-3.5 !rounded-[24px]">
-      <div className="flex items-start gap-3">
-        <span className="w-9 h-9 rounded-full bg-[var(--panel-2)] grid place-items-center font-extrabold shrink-0">{rank}</span>
-        <div className="min-w-0 flex-1">
-          {/* The title shares its row with the figure; the chips get a row of their own under it. */}
-          <h2 className="font-extrabold text-lg leading-tight">{meta.label}</h2>
-          {(isFocus || s.trend === 'improving' || s.trend === 'worsening') && (
-            <div className="flex items-center gap-2 flex-wrap mt-1.5">
-              {isFocus && <span className="chip whitespace-nowrap">this week's focus</span>}
-              <TrendChip trend={s.trend} />
-            </div>
-          )}
-          <p className="muted text-sm mt-0.5">{meta.about}</p>
-        </div>
-        {extra !== undefined ? (
-          <span className="shrink-0 text-right leading-tight" title="Win chance you lose per game here, beyond what's typical at your rating">
-            <b className="block text-2xl font-extrabold tabular-nums tracking-tight" style={{ color: 'var(--attention-ink)' }}>
-              +{fmt(extra)}%
-            </b>
-            <span className="muted text-[11px] font-semibold">vs typical</span>
-          </span>
-        ) : r.verdict === 'typical' ? (
-          <span className="shrink-0 muted text-[11px] text-right leading-tight">
-            {compareCost(r) === 'above' ? 'a bit above typical' : compareCost(r) === 'below' ? 'a bit below typical' : 'about typical'}
-          </span>
-        ) : null}
+    <section className="panel p-5 space-y-4">
+      <div className="flex items-center gap-3">
+        <h2 className="font-bold text-lg">Your progress in {meta.label.toLowerCase()}</h2>
+        <TrendChip trend={s.trend} />
       </div>
 
       <div>
@@ -225,12 +246,12 @@ function WeaknessCard({
         </p>
       </div>
 
-      {s.examples.length > 0 && (
+      {s.examples.length > 1 && (
         <div>
-          <div className="muted text-xs font-extrabold uppercase tracking-wider mb-2">From your games</div>
+          <div className="muted text-xs font-extrabold uppercase tracking-wider mb-2">More examples</div>
           {/* The moments themselves: the position, with the move you played marked. Tap one to open it. */}
           <ul className="grid grid-cols-3 gap-2.5 max-w-md">
-            {s.examples.slice(0, 3).map((ex) => (
+            {s.examples.slice(1, 4).map((ex) => (
               <li key={ex.gameId + ex.ply}>
                 <Link to={`/game/${encodeURIComponent(ex.gameId)}?ply=${ex.ply + 1}`} state={backTo('Weaknesses')} className="block group" title={ex.label || undefined} aria-label={`${ex.san}: open the moment`}>
                   {ex.fen ? (
@@ -245,8 +266,6 @@ function WeaknessCard({
               </li>
             ))}
           </ul>
-          {/* What went wrong in the first of them, in a sentence. */}
-          {s.examples[0].label && <p className="muted text-sm mt-2 line-clamp-2">{s.examples[0].label}</p>}
         </div>
       )}
 
@@ -302,11 +321,7 @@ function WeaknessCard({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {r.area !== 'time' ? (
-          <Link className={`btn ${rank === 1 ? 'btn-primary' : ''} !py-2 !text-sm`} to={isFocus ? '/training?session=today&part=drill' : `/training?area=${r.area}`}>
-            <Icon name="puzzle" size={16} /> Train
-          </Link>
-        ) : (
+        {r.area === 'time' && (
           <p className="text-sm flex gap-1.5 w-full">
             <Icon name="bulb" size={16} className="text-accent shrink-0 mt-0.5" /> {meta.tip}
           </p>
@@ -314,11 +329,6 @@ function WeaknessCard({
         {r.area === 'converting' && s.examples.length > 0 && (
           <button className="btn !py-2 !text-sm" onClick={() => void playItOut()}>
             <Icon name="engine" size={16} /> Play it out
-          </button>
-        )}
-        {!isFocus && (
-          <button className="btn !py-2 !text-sm" onClick={onFocus}>
-            <Icon name="target" size={16} /> Make it my focus
           </button>
         )}
       </div>

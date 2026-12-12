@@ -4,7 +4,7 @@ import type { Puzzle, StoredGame } from '../types';
 import type { AnalyzedGame } from '../insights/compute';
 import { chooseFocus, type FocusStore } from './focus';
 import { readyExt } from './lichess';
-import { puzzlePriority } from './puzzles';
+import { puzzlePriority, sortDuePuzzles } from './puzzles';
 
 export type SessionMinutes = 10 | 15 | 25;
 
@@ -127,7 +127,7 @@ export function sessionStock(own: Puzzle[], ext: Puzzle[], minutes: SessionMinut
   // Extra personal positions belong to general practice; extra pack positions can replace skips.
   const drill = candidates.filter((p, index) => index < need || p.lichess);
   const reserved = new Set(drill.filter((p) => !p.lichess).map((p) => p.id));
-  const general = own.filter((p) => p.due <= now && !reserved.has(p.id));
+  const general = sortDuePuzzles(own.filter((p) => p.due <= now && !reserved.has(p.id)), now);
   const missing = Math.max(0, need - drill.length);
   const drillAvailable = progress.drill + Math.min(need, drill.length);
   return { general, drill, missing, progress, drillAvailable, drillOwn: reserved.size };

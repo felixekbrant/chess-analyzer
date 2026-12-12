@@ -2,7 +2,7 @@ import { Chess, type Move } from 'chess.js';
 import { db } from '../../db/schema';
 import { positionKey } from '../pgn/parse';
 import { PIECE_VALUE, materialBalance, other } from '../analysis/board';
-import type { Color, GameAnalysis, MoveAnalysis, Puzzle, PuzzleStake, Score, StoredGame } from '../types';
+import type { Color, GameAnalysis, Motif, MoveAnalysis, Puzzle, PuzzleStake, Score, StoredGame } from '../types';
 import { NEW_CARD, RETIRED } from './srs';
 import { repeatsOf } from './repeats';
 
@@ -71,6 +71,14 @@ export function puzzlePriority(p: Puzzle, now = Date.now()): number {
   const played = p.playedAt ?? p.createdAt;
   const ageDays = Math.max(0, (now - played) / DAY);
   return stakeScore(p) + RECENT_BONUS * Math.exp(-ageDays / RECENT_DAYS) + 20 * (p.occurrences - 1) + 10 * Math.min(p.repeats ?? 0, 3);
+}
+
+const QUIET: Motif[] = ['positional', 'threw_advantage', 'time_trouble', 'rushed', 'long_think'];
+
+/** Give Home and Training the same initial order. Prefer concrete tactics when scores tie. */
+export function sortDuePuzzles(pool: Puzzle[], now = Date.now()): Puzzle[] {
+  const quiet = (p: Puzzle) => Number(p.motifs.every((m) => QUIET.includes(m)));
+  return [...pool].sort((a, b) => puzzlePriority(b, now) - puzzlePriority(a, now) || quiet(a) - quiet(b) || a.due - b.due);
 }
 
 /** Recounts, for all your puzzles, how many earlier games had the same kind of mistake; saves the changed ones. */

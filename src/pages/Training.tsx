@@ -37,7 +37,7 @@ import { BrandMark } from '../components/BrandMark';
 import { Sheet } from '../components/Sheet';
 import { KeyboardShortcuts, PUZZLE_SHORTCUTS, ShortcutsButton, useShortcutsKey } from '../components/KeyboardShortcuts';
 import { hintText, threatOf } from '../lib/training/hint';
-import { isSmall, puzzlePriority, stakeLabel } from '../lib/training/puzzles';
+import { isSmall, sortDuePuzzles, stakeLabel } from '../lib/training/puzzles';
 import { logPuzzleTry } from '../lib/training/puzzleLog';
 import { keyMotif, kindText } from '../lib/training/repeats';
 import { playHref } from '../lib/play/playouts';
@@ -45,9 +45,6 @@ import { EMPTY_FENS, EmptyState, Section } from '../components/ui';
 import { relativeDay } from '../lib/format';
 
 type State = 'solving' | 'checking' | 'wrong' | 'solved' | 'revealed';
-
-/** Positional/time-only puzzles have quiet answers; concrete tactics are shown first. */
-const QUIET: Motif[] = ['positional', 'threw_advantage', 'time_trouble', 'rushed', 'long_think'];
 
 /**
  * Where you were, kept while the app stays open: opening a puzzle's game and coming back carries on
@@ -133,7 +130,7 @@ export default function Training() {
   const due = filtered.filter((p) => p.due <= now);
   const queue = useMemo(() => {
     if (inSession) {
-      if (inDuePart) return sortQueue(sess.general.filter((p) => !skipped.includes(p.id)));
+      if (inDuePart) return sess.general.filter((p) => !skipped.includes(p.id));
       return drillLeft ? sess.drill.filter((p) => !skipped.includes(p.id)) : [];
     }
     // Puzzles from your last losses: each once, whether due or not, newest loss first and in
@@ -144,7 +141,7 @@ export default function Training() {
         .sort((a, b) => (b.playedAt ?? b.createdAt) - (a.playedAt ?? a.createdAt) || a.plies[0] - b.plies[0]);
     const pool = due.filter((p) => !skipped.includes(p.id));
     // Repeated mistakes first, then the ones with most at stake.
-    return sortQueue(pool);
+    return sortDuePuzzles(pool);
     // `due` is derived from `filtered` and the clock; recomputing on puzzle changes is enough.
   }, [filtered, skipped, inSession, inDuePart, sess.general, sess.drill, drillLeft, fromGames]);
   // After a miss, a new position with the same idea comes next, if there is one.
@@ -1266,21 +1263,6 @@ function LichessInfoPanel({ info, done }: { info: NonNullable<Puzzle['lichess']>
       </a>
     </div>
   );
-}
-
-/**
- * Due puzzles first, the most important and most recent games first (see puzzlePriority). When
- * practising beyond what's due, the ones you did longest ago come next, so recently solved ones
- * come last instead of first.
- */
-function sortQueue(pool: Puzzle[], now = Date.now()): Puzzle[] {
-  const quiet = (p: Puzzle) => (p.motifs.every((m) => QUIET.includes(m)) ? 1 : 0);
-  return [...pool].sort((a, b) => {
-    const ad = a.due <= now, bd = b.due <= now;
-    if (ad !== bd) return ad ? -1 : 1;
-    if (!ad) return a.due - b.due;
-    return puzzlePriority(b, now) - puzzlePriority(a, now) || quiet(a) - quiet(b) || a.due - b.due;
-  });
 }
 
 /** A slim row with one side's captured pieces and material lead (kept the same height when empty). */

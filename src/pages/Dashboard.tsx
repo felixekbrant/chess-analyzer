@@ -1,13 +1,13 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { MiniBoard } from '../components/MiniBoard';
 import { BrandMark } from '../components/BrandMark';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQueue, useSettings, useSyncStatus } from '../hooks/useStores';
 import { DEFAULT_FILTERS, useInsightData } from '../hooks/useInsightData';
 import { coachReport } from '../lib/insights/coach';
 import { CoachReport } from '../components/CoachReport';
-import { FocusCard, TodayCard } from '../components/Coaching';
-import { MIN_PROFILE_GAMES, useSkills } from '../hooks/useSkills';
+import { FocusCard, FocusHistory, HomePlan } from '../components/Coaching';
+import { MIN_PROFILE_GAMES, useSkills, type SkillsData } from '../hooks/useSkills';
 import { WeeklyNoteCard } from '../components/WeeklyNoteCard';
 import { LastGameCard } from '../components/LastGameCard';
 import { GameCardList } from '../components/GameTable';
@@ -16,33 +16,39 @@ import { Picker } from '../components/Picker';
 import { PageHeader, Section } from '../components/ui';
 import { connectAccount } from '../lib/account';
 import { formatEta } from '../lib/format';
-import { Link } from 'react-router-dom';
 import { ratingSeries, trend, type AnalyzedGame } from '../lib/insights/compute';
 import { useLossVerdict } from '../hooks/useLossVerdict';
 import type { StoredGame } from '../lib/types';
 
 const HomeRating = lazy(() => import('../components/HomeRating'));
 
-/** True on large screens (the two-column layouts), following the window as it's resized. */
-function useWide() {
-  const [wide, setWide] = useState(() => typeof matchMedia !== 'undefined' && matchMedia('(min-width: 1024px)').matches);
-  useEffect(() => {
-    const mq = matchMedia('(min-width: 1024px)');
-    const on = () => setWide(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return wide;
+export default function Dashboard() {
+  const settings = useSettings();
+  const data = useInsightData(DEFAULT_FILTERS);
+  const { games, ag, loading } = data;
+  const skills = useSkills(games, ag);
+  if (loading) return <HomeSkeleton />;
+  if (!settings.username && !games.length) return <Welcome />;
+
+  return (
+    <div className="space-y-4 max-w-3xl mx-auto md:pt-4">
+      <PageHeader title={settings.username ? `Hi, ${settings.username}` : 'Home'} desktopOnly />
+      <ProgressCard analysed={games.filter((g) => g.analysisStatus === 'done').length} latest={games[0]} />
+      <HomePlan games={games} ag={ag} details={<HomeDetails data={data} skills={skills} />}>
+        {skills.ready ? (
+          <FocusCard store={skills.focus} ranked={skills.ranked} ag={skills.ag} />
+        ) : (
+          <ProfilePending analysed={skills.ag.length} timeClass={skills.timeClass} />
+        )}
+      </HomePlan>
+    </div>
+  );
 }
 
-export default function Dashboard() {
-  const wide = useWide();
-  const settings = useSettings();
+function HomeDetails({ data, skills }: { data: ReturnType<typeof useInsightData>; skills: SkillsData }) {
+  const { games, summaries, ag } = data;
   const navigate = useNavigate();
-  const { games, summaries, ag, loading } = useInsightData(DEFAULT_FILTERS);
-
   const recentAg = useMemo(() => ag.slice(-50), [ag]);
-  const skills = useSkills(games, ag);
   const report = useMemo(
     () => coachReport(recentAg, games.filter((g) => g.endTime >= (recentAg[0]?.game.endTime ?? 0)), summaries),
     [recentAg, games, summaries],
@@ -53,59 +59,29 @@ export default function Dashboard() {
     const byId = new Map(ag.map((a) => [a.game.id, a]));
     return games.slice(0, 3).flatMap((g) => byId.get(g.id) ?? [])[0];
   }, [games, ag]);
-  const ratings = useMemo(() => (wide ? ratingSeries(trend(games, summaries)) : { data: [], classes: [] }), [wide, games, summaries]);
-  const doneCount = useMemo(() => games.filter((g) => g.analysisStatus === 'done').length, [games]);
-  const open = (g: { id: string }) => navigate(`/game/${encodeURIComponent(g.id)}`);
-
-  if (!settings.username && !loading && !games.length) return <Welcome />;
-  if (loading) return <HomeSkeleton />;
-
+  const ratings = useMemo(() => ratingSeries(trend(games, summaries)), [games, summaries]);
   return (
-    <div className="space-y-4 max-w-[1300px] mx-auto">
-      <PageHeader title={settings.username ? `Hi, ${settings.username}` : 'Home'} desktopOnly />
-      <ProgressCard analysed={doneCount} latest={games[0]} />
-
-
-      {/* Phones: one column, Today first. Desktop: what to do on the left, how it's going on the right. */}
-      <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 items-start">
-        <div className="space-y-3 min-w-0">
-          {lastGame && <LastGameCard a={lastGame} />}
-          <TodayCard quiet={!!lastGame && !lastGame.game.reviewedAt} games={games} />
-          <WeeklyNoteCard games={games} ag={ag} focus={skills.ready ? skills.focus.current?.area : undefined} />
-          {skills.ready ? (
-            <FocusCard store={skills.focus} ranked={skills.ranked} ag={skills.ag} rating={skills.rating} timeClass={skills.timeClass} />
-          ) : (
-            <ProfilePending analysed={skills.ag.length} timeClass={skills.timeClass} />
-          )}
-          {/* Before the skill profile exists, the coach report fills its place. */}
-          {!skills.ready && recentAg.length >= 3 && (
-            <Section title="Your coach says">
-              <CoachReport items={report.items} strengths={report.strengths} analysed={recentAg.length} limit={3} />
-            </Section>
-          )}
+    <>
+      <FocusHistory store={skills.focus} timeClass={skills.timeClass} />
+      {lastGame && <LastGameCard a={lastGame} />}
+      <WeeklyNoteCard games={games} ag={ag} focus={skills.ready ? skills.focus.current?.area : undefined} />
+      {!skills.ready && recentAg.length >= 3 && (
+        <Section title="Your coach says">
+          <CoachReport items={report.items} strengths={report.strengths} analysed={recentAg.length} limit={3} />
+        </Section>
+      )}
+      <Section title="Recent games" right={<Link to="/games" className="text-sm font-semibold muted hover:underline">All games →</Link>}>
+        <div className="-mx-4 -mb-4">
+          <GameCardList games={recentGames} onOpen={(g) => navigate(`/game/${encodeURIComponent(g.id)}`)} grouped={false} flush />
         </div>
-
-        <div className="space-y-3 min-w-0">
-          {/* Home is about what to do next; rating and score live in Insights › Results. */}
-          <Section title="Recent games" right={<Link to="/games" className="text-sm font-semibold muted hover:text-[var(--text)] py-2.5 px-2 -my-2.5 -mx-2">All games →</Link>}>
-            <div className="-mx-4 -mb-4">
-              <GameCardList games={recentGames} onOpen={open} grouped={false} flush />
-            </div>
-          </Section>
-          {/* Large screens have room for how it's going; on phones these are a tap away (Insights, Weaknesses). */}
-          {wide && (
-            <div className="space-y-3">
-              <LossesCard ag={ag} games={games} />
-              {ratings.data.length > 1 && (
-                <Suspense fallback={<div className="skeleton h-56" />}>
-                  <HomeRating ratings={ratings} />
-                </Suspense>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+      </Section>
+      <LossesCard ag={ag} games={games} />
+      {ratings.data.length > 1 && (
+        <Suspense fallback={<div className="skeleton h-56" />}>
+          <HomeRating ratings={ratings} />
+        </Suspense>
+      )}
+    </>
   );
 }
 
@@ -186,18 +162,12 @@ function ProfilePending({ analysed, timeClass }: { analysed: number; timeClass: 
 
 function HomeSkeleton() {
   return (
-    <div className="space-y-3 max-w-[1300px] mx-auto" aria-busy="true">
+    <div className="space-y-4 max-w-3xl mx-auto" aria-busy="true">
+      <div className="skeleton h-60" />
       <div className="skeleton h-36" />
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="skeleton h-20" />
-        ))}
-      </div>
-      <div className="skeleton h-48" />
     </div>
   );
 }
-
 
 /** First-run screen: connect a chess.com account without leaving the page. */
 function Welcome() {

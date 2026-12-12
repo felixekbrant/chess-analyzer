@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/schema';
 import { SKILL_META, type SkillStat } from '../lib/insights/skills';
@@ -10,10 +10,11 @@ import {
   currentStreak,
   nextStreak,
   type Streak,
-  type TodayItem,
+  type TodayPlan,
 } from '../lib/training/today';
 import type { AnalyzedGame } from '../lib/insights/compute';
 import type { StoredGame } from '../lib/types';
+import { itemLink, NextStep } from './NextStep';
 import { Icon } from './Icon';
 import { levelLabel } from '../lib/insights/baselines';
 import { Sheet } from './Sheet';
@@ -23,18 +24,29 @@ import { useQueue } from '../hooks/useStores';
 const fmt = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 const tcName = (tc: string) => (tc === 'daily' || tc === 'classical' ? 'rapid' : tc);
 
-/** Where an item of the plan takes you. */
-function itemLink(i: TodayItem): string {
-  // A daily review goes straight to the key moments.
-  if (i.kind === 'review' && i.game) return `/game/${encodeURIComponent(i.game.id)}?key=1`;
-  if (i.kind === 'drill') return '/training?session=today&part=drill';
-  return '/training?session=today';
+/** Don't load charts, extra examples or their queries until requested. */
+export function CoachingDetails({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div>
+      <button
+        className="muted hover:text-[var(--text)] flex items-center gap-2 mx-auto px-4 min-h-11 text-sm font-bold"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-controls={id}
+      >
+        {open ? 'Hide details' : 'Show details'}
+        <Icon name="chevronDown" size={16} className={open ? 'rotate-180' : ''} />
+      </button>
+      <div id={id} hidden={!open} className="space-y-4 mt-3">{open && children}</div>
+    </div>
+  );
 }
 
-/** The daily plan: a checklist that runs as one session. */
-export function TodayCard({ games, quiet }: { games: StoredGame[]; quiet?: boolean }) {
-  const navigate = useNavigate();
-  const { plan, loading } = useDrillStock(true, games);
+/** Recommendation and checklist share a single live plan, even when collapsed. */
+export function HomePlan({ games, ag, children, details }: { games: StoredGame[]; ag: AnalyzedGame[]; children: ReactNode; details: ReactNode }) {
+  const { plan, loading, general, drill, focus, puzzles } = useDrillStock(true, games);
   // null = no streak yet; undefined = still loading.
   const streak = useLiveQuery(async () => ((await db.kv.get(STREAK_KEY))?.value as Streak | undefined) ?? null, []);
   const pending = useQueue((s) => s.pending);
@@ -46,13 +58,39 @@ export function TodayCard({ games, quiet }: { games: StoredGame[]; quiet?: boole
     if (next !== streak) void db.kv.put({ key: STREAK_KEY, value: next });
   }, [plan.done, streak, loading]);
 
-  if (loading) return <div className="skeleton h-40" />;
+  if (!puzzles) return <div className="skeleton h-40" />;
   const days = currentStreak(streak ?? undefined);
   const next = plan.items.find((i) => !i.done);
 
   return (
-    // The hero of Home: the brightest surface on the page, with a ring for how much of today is done.
-    <section className="rounded-2xl p-4 md:p-5" style={{ background: 'color-mix(in srgb, var(--felt) 9%, var(--panel))', boxShadow: 'var(--shadow)' }}>
+    <>
+      {next ? (
+        <NextStep
+          item={next}
+          review={next.game && ag.find((a) => a.game.id === next.game?.id)}
+          puzzle={next.kind === 'drill' ? drill[0] : next.kind === 'puzzles' ? general[0] : undefined}
+          focus={focus}
+        />
+      ) : loading ? (
+        <div className="skeleton h-40" aria-busy="true" />
+      ) : (
+        <section className="panel p-6">
+          <h2 className="font-extrabold text-2xl">{plan.done ? 'Done for today' : pending ? 'Preparing your plan' : 'You’re caught up'}</h2>
+          <p className="muted mt-2">{plan.done ? 'Come back tomorrow for a fresh plan.' : pending ? 'Reviews and puzzles appear as your games are analysed.' : 'Play a new game to get another review.'}</p>
+        </section>
+      )}
+      {children}
+      <CoachingDetails>
+        {loading ? <div className="skeleton h-40" /> : plan.items.length > 0 && <TodayChecklist plan={plan} days={days} />}
+        {details}
+      </CoachingDetails>
+    </>
+  );
+}
+
+function TodayChecklist({ plan, days }: { plan: TodayPlan; days: number }) {
+  return (
+    <section className="panel p-4 md:p-5">
       <div className="flex items-center gap-3 mb-3">
         <ProgressRing done={plan.items.filter((i) => i.done).length} total={plan.items.length} />
         <div className="flex-1 min-w-0">
@@ -72,54 +110,30 @@ export function TodayCard({ games, quiet }: { games: StoredGame[]; quiet?: boole
         )}
       </div>
 
-      {!plan.items.length ? (
-        <p className="muted text-sm">
-          {pending > 0 ? 'Your games are being analysed. Reviews and puzzles appear here as they finish.' : 'All done. Play a game and it turns into tomorrow’s plan.'}
-        </p>
-      ) : (
-        <ul className="space-y-1.5">
-          {plan.items.map((i) => (
-            <li key={i.id}>
-              <Link to={itemLink(i)} className="flex items-center gap-3 rounded-lg px-2 py-2 -mx-2 hover:bg-[var(--panel-2)]">
-                <span
-                  className={`w-7 h-7 rounded-full shrink-0 flex items-center justify-center border-2 ${
-                    i.done ? 'bg-[var(--felt)] border-transparent text-[var(--on-felt)]' : 'border-[var(--muted)]/40'
-                  }`}
-                  aria-label={i.done ? 'Done' : 'To do'}
-                >
-                  {i.done && <Icon name="check" size={16} strokeWidth={3} />}
+      <ul className="space-y-1.5">
+        {plan.items.map((i) => (
+          <li key={i.id}>
+            <Link to={itemLink(i)} className="flex items-center gap-3 rounded-lg px-2 py-2 -mx-2 hover:bg-[var(--panel-2)]">
+              <span
+                className={`w-7 h-7 rounded-full shrink-0 flex items-center justify-center border-2 ${
+                  i.done ? 'bg-[var(--felt)] border-transparent text-[var(--on-felt)]' : 'border-[var(--muted)]/40'
+                }`}
+                aria-label={i.done ? 'Done' : 'To do'}
+              >
+                {i.done && <Icon name="check" size={16} strokeWidth={3} />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className={`block font-semibold text-sm truncate ${i.done ? 'muted line-through' : ''}`}>{i.title}</span>
+                <span className="block muted text-xs truncate">
+                  {i.progress ? `${i.progress[0]}/${i.progress[1]} · ` : ''}
+                  {i.detail}
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className={`block font-semibold text-sm truncate ${i.done ? 'muted line-through' : ''}`}>{i.title}</span>
-                  <span className="block muted text-xs truncate">
-                    {i.progress ? `${i.progress[0]}/${i.progress[1]} · ` : ''}
-                    {i.detail}
-                  </span>
-                </span>
-                <Icon name="next" size={16} className="muted shrink-0" />
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {plan.done ? (
-        // The day's plan done: a moment of its own, like a solved puzzle.
-        <div className="pop-wide relative overflow-hidden rounded-[20px] px-4 py-3.5 mt-3" style={{ background: 'var(--felt)', color: 'var(--on-felt)' }}>
-          <span aria-hidden="true" className="absolute -right-6 -top-8 w-24 h-24 rounded-full" style={{ background: 'color-mix(in srgb, var(--felt) 70%, white)' }} />
-          <span aria-hidden="true" className="absolute right-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full grid place-items-center" style={{ background: 'var(--on-felt)', color: 'var(--felt)' }}>
-            <Icon name="check" size={22} strokeWidth={3.2} />
-          </span>
-          <div className="relative font-extrabold text-xl tracking-tight">Done for today</div>
-          <div className="relative text-sm font-semibold">{days > 1 ? `${days} days in a row. See you tomorrow.` : 'See you tomorrow.'}</div>
-        </div>
-      ) : (
-        next && (
-          <button className={`btn ${quiet ? '' : 'btn-primary'} w-full justify-center mt-3 !py-3 !text-base`} onClick={() => navigate(itemLink(next))}>
-            <Icon name="play" size={16} /> {plan.items.some((i) => i.done) ? 'Continue' : 'Start'}
-          </button>
-        )
-      )}
+              </span>
+              <Icon name="next" size={16} className="muted shrink-0" />
+            </Link>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -206,109 +220,54 @@ function FocusRecap({ result }: { result: FocusResult }) {
   );
 }
 
-/** This week's focus, with why it was picked and a way to change it. */
-export function FocusCard({
-  store,
-  ranked,
-  ag,
-  rating,
-  timeClass,
-}: {
-  store: FocusStore;
-  ranked: AreaRank[];
-  ag: AnalyzedGame[];
-  rating?: number;
-  timeClass: string;
-}) {
-  const [picking, setPicking] = useState(false);
-  const [showTip, setShowTip] = useState(false);
-  const f = store.current;
-  const last = store.last && Date.now() - (store.last.recordedAt ?? store.last.endedAt) < 3 * 86400000 ? store.last : undefined;
-  const recap = last && <FocusRecap result={last} />;
-  if (!f) return (
-    <section className="panel p-4">
-      {recap}
-      <Link className="font-semibold hover:underline" to="/weaknesses">Choose a focus from your weaknesses ›</Link>
+export function FocusHistory({ store, timeClass }: { store: FocusStore; timeClass: string }) {
+  const { current, last } = store;
+  const control = current?.baseline?.timeClass ?? timeClass;
+  if (!current && !last) return null;
+  return (
+    <section className="panel p-5 space-y-2">
+      {last && <FocusRecap result={last} />}
+      {current && (
+        <>
+          <h2 className="font-bold">{SKILL_META[current.area].label} · day {focusDay(current)}/{FOCUS_DAYS}</h2>
+          <p className="muted text-sm">This focus tracks your {control} games.</p>
+          {current.checkedGames !== undefined && (
+            <p className="muted text-sm">
+              At the last check, {current.checkedGames} relevant {control} {current.checkedGames === 1 ? 'game' : 'games'}.
+              {current.checkedGames < MIN_FOCUS_GAMES ? ` Need at least ${MIN_FOCUS_GAMES} to compare.` : ' Waiting for new games before checking again.'}
+            </p>
+          )}
+          {current.area !== 'time' && <Link className="btn" to="/training?session=today&part=drill">Train</Link>}
+        </>
+      )}
     </section>
   );
-  const meta = SKILL_META[f.area];
-  const control = f.baseline?.timeClass ?? timeClass;
-  const r = control === timeClass ? ranked.find((x) => x.area === f.area) : undefined;
-  // Insights leads with the area that costs the most; when that isn't the focus, say why.
-  const biggest = ranked.filter((x) => x.verdict === 'worse').sort((a, b) => b.excess - a.excess)[0];
-  const why =
-    biggest && biggest.area !== f.area
-      ? SKILL_META[biggest.area].trainable < meta.trainable
-        ? `${SKILL_META[biggest.area].label} costs you more, but puzzles train it less well, so this week is about ${meta.label.toLowerCase()}. Its tip still applies in every game.`
-        : `${SKILL_META[biggest.area].label} costs you more right now. A focus runs for a week, so it may well be the next one.`
-      : undefined;
+}
 
+export function FocusCard({ store, ranked, ag }: { store: FocusStore; ranked: AreaRank[]; ag: AnalyzedGame[] }) {
+  const [picking, setPicking] = useState(false);
+  const f = store.current;
+  const meta = f && SKILL_META[f.area];
   return (
-    <section className="panel p-4">
-      {recap}
-      {/* A slim strip under Today: the area, you vs typical as one small bar, and Train. */}
-      <div className="flex items-center gap-3">
-        <span className="w-10 h-10 rounded-xl bg-[var(--panel-2)] text-[var(--felt)] flex items-center justify-center shrink-0">
-          <Icon name="target" size={22} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="muted text-[11px] font-extrabold uppercase tracking-wider flex items-center gap-1.5">
-            Focus · day {focusDay(f)}/{FOCUS_DAYS}
-            <button className="underline normal-case tracking-normal font-semibold py-2 -my-2 px-1" onClick={() => setPicking(true)}>
-              Change
-            </button>
-          </div>
-          {/* The focus is your top weakness this week: its page has the examples and progress. */}
-          <Link className="block font-extrabold text-lg leading-tight truncate max-w-full hover:underline py-2 -my-2" to="/weaknesses" title="See your weaknesses">
-            {meta.label} <span className="muted text-sm font-semibold">›</span>
-          </Link>
-          {r && (
-            <div className="flex items-center gap-2 mt-1 text-xs font-semibold tabular-nums">
-              <span style={{ color: r.typical !== undefined && r.cost > r.typical * 1.15 ? 'var(--attention-ink)' : 'var(--text)' }}>{fmt(r.cost)}%</span>
-              {r.typical !== undefined && rating ? (
-                <>
-                  <span className="relative flex-1 max-w-28 h-1.5 rounded-full bg-[var(--panel-2)]" title={`Typical for ${Math.round(rating / 100) * 100} ${tcName(timeClass)} players: ${fmt(r.typical)}%`}>
-                    <span
-                      className="absolute left-0 top-0 bottom-0 rounded-full"
-                      style={{ width: `${Math.min(100, (100 * r.cost) / Math.max(r.cost, r.typical) )}%`, background: r.cost > r.typical * 1.15 ? 'var(--attention)' : 'var(--felt)' }}
-                    />
-                    <span className="absolute -top-1 -bottom-1 w-0.5 rounded bg-[var(--text)]" style={{ left: `${(100 * r.typical) / Math.max(r.cost, r.typical)}%` }} />
-                  </span>
-                  <span className="muted">typical {fmt(r.typical)}%</span>
-                </>
-              ) : (
-                <span className="muted">lost / game</span>
-              )}
-            </div>
-          )}
-          {r && r.typical !== undefined && rating ? <div className="muted text-[11px] mt-0.5">Win chance you lose per game in this area</div> : null}
+    <section className="panel p-5 sm:px-8 sm:py-6" aria-label="This week’s focus">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-widest muted">
+          <Icon name="target" size={17} /> This week’s focus
         </div>
-        <div className="flex flex-col gap-1.5 shrink-0">
-          {f.area !== 'time' && (
-            <Link className="btn !py-1.5 !px-3 !text-sm justify-center" to="/training?session=today&part=drill">
-              Train
-            </Link>
-          )}
-          <button className="btn !py-2 !px-3 !text-xs justify-center" onClick={() => setShowTip((v) => !v)} aria-expanded={showTip}>
-            <Icon name="bulb" size={12} /> Tip
-          </button>
-        </div>
+        <button className="muted text-sm font-semibold underline underline-offset-4 min-h-11 -my-3" onClick={() => setPicking(true)}>
+          {f ? 'Change' : 'Choose'}
+        </button>
       </div>
-      {f.checkedGames !== undefined ? (
-        <p className="muted text-xs mt-2.5">
-          At the last check, {f.checkedGames} relevant {control} {f.checkedGames === 1 ? 'game' : 'games'}.
-          {f.checkedGames < MIN_FOCUS_GAMES ? ` Need at least ${MIN_FOCUS_GAMES} to compare.` : ' Waiting for new games before checking again.'}
-        </p>
-      ) : control !== timeClass ? (
-        <p className="muted text-xs mt-2.5">This focus tracks your {control} games.</p>
-      ) : why && <p className="muted text-xs mt-2.5">{why}</p>}
-      {showTip && <p className="text-sm mt-3">{meta.tip}</p>}
+      <Link to="/weaknesses" className="flex items-center gap-1 font-extrabold text-xl hover:underline mt-3">
+        {meta?.label ?? 'Choose a focus from your weaknesses'} <Icon name="next" className="muted shrink-0" size={17} />
+      </Link>
+      {meta && <p className="muted leading-relaxed mt-1.5 max-w-prose">{meta.habit}</p>}
       <Sheet open={picking} onClose={() => setPicking(false)} title="Choose your focus">
         <div className="grid gap-1">
           {ranked.map((x) => (
             <button
               key={x.area}
-              className={`text-left rounded-lg px-3 py-2.5 hover:bg-[var(--panel-2)] ${x.area === f.area ? 'bg-[var(--panel-2)]' : ''}`}
+              className={`text-left rounded-lg px-3 py-2.5 hover:bg-[var(--panel-2)] ${x.area === f?.area ? 'bg-[var(--panel-2)]' : ''}`}
               onClick={async () => {
                 await pickFocus(x.area, ag, store);
                 setPicking(false);
@@ -316,7 +275,7 @@ export function FocusCard({
             >
               <div className="flex items-center gap-2">
                 <span className="font-semibold">{SKILL_META[x.area].label}</span>
-                {x.area === f.area && <span className="chip">current</span>}
+                {x.area === f?.area && <span className="chip">current</span>}
                 <span className="ml-auto muted text-sm tabular-nums">{fmt(x.cost)}% / game</span>
               </div>
               <div className="muted text-xs">{SKILL_META[x.area].about}</div>

@@ -9,6 +9,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: '12 Dec 2026',
+    items: [
+      'Home now suggests one next step and gives you a tip for this week’s focus. Show details opens your full plan, recent games and progress.',
+      'Weaknesses shows one habit to practise, with a position from your own games when available. Open Show details to compare other areas or change your focus.',
+    ],
+  },
+  {
     date: '11 Dec 2026',
     items: [
       'The best move shown in reviews and puzzles is right again. When the phone paused the app in the middle of analysing a move (switching apps, locking the screen), the engine\'s first guess after a split second could be saved as the best move, sometimes one that loses material. Such a search is now done again. Games analysed before are checked once, quietly in the background, the game you open or the puzzle you are on first; a wrong best move is replaced, its puzzle follows, and a puzzle whose move turns out not to be a mistake is taken out.',
