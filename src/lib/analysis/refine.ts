@@ -72,25 +72,30 @@ export async function saveBetterLine(gameId: string, ply: number, pv: string[], 
   });
 }
 
+/** Retry and Training use the same allowance, measured from the mover's side. */
+const WIN_POINTS = 3;
+
 /**
- * Whether `uci` is about as good as the stored best move `bestUci` from `fen`: at most `tolerance`
+ * Whether `uci` is about as good as the stored best move `bestUci` from `fen`: at most `WIN_POINTS`
  * win-chance points worse. `promised` is the win chance stored with the best move. That number comes
  * from another search and is often a little too high, so a move that falls short of it is compared
  * again with what the best move itself gets from the same kind of search before it's called wrong.
  */
 export async function asGoodAs(
-  x: { fen: string; uci: string; bestUci?: string; promised: number; tolerance: number },
+  x: { fen: string; uci: string; bestUci?: string; promised: number; requireMate?: boolean },
   evaluate: (fen: string) => Promise<PositionEval>,
 ): Promise<boolean> {
   const color = x.fen.split(' ')[1] as Color;
-  const winAfter = async (uci: string) => {
+  const scoreAfter = async (uci: string) => {
     const after = playUci(x.fen, [uci]).fens[0];
-    const top = after && (await evaluate(after)).lines[0];
-    return top ? winPercentFor(top.score, color) : undefined;
+    return after ? (await evaluate(after)).lines[0]?.score : undefined;
   };
-  const win = await winAfter(x.uci);
-  if (win === undefined) return false;
-  if (win >= x.promised - x.tolerance) return true;
-  const best = x.bestUci ? await winAfter(x.bestUci) : undefined;
-  return best !== undefined && win >= best - x.tolerance;
+  const score = await scoreAfter(x.uci);
+  if (!score) return false;
+  const win = winPercentFor(score, color);
+  // A different forced mate counts, but a large material advantage isn't a mate.
+  if (x.requireMate) return (score.kind === 'mate' || score.kind === 'over') && win === 100;
+  if (win >= x.promised - WIN_POINTS) return true;
+  const best = x.bestUci ? await scoreAfter(x.bestUci) : undefined;
+  return !!best && win >= winPercentFor(best, color) - WIN_POINTS;
 }

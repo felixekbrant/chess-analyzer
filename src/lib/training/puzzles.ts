@@ -29,7 +29,7 @@ function lineMaterial(fen: string, moves: string[], you: Color): number {
   return bal - start;
 }
 
-const mateFor = (s: Score, c: Color) => s.kind === 'mate' && (c === 'w' ? s.v > 0 : s.v < 0);
+export const mateFor = (s: Score, c: Color) => s.kind === 'mate' && (c === 'w' ? s.v > 0 : s.v < 0);
 
 /** What a mistake cost in concrete terms: material between the best line and yours, or a mate. */
 export function stakeOf(m: MoveAnalysis): PuzzleStake {
@@ -163,7 +163,7 @@ export const SOLUTION_VERSION = 2;
  *   opponent has replied (a fork: the check, then taking the queen). Up to 3 of the user's moves.
  */
 export function solutionFor(m: MoveAnalysis): string[] {
-  const isMate = m.evalBefore.kind === 'mate' && (m.color === 'w' ? m.evalBefore.v > 0 : m.evalBefore.v < 0);
+  const isMate = mateFor(m.evalBefore, m.color);
   const line = m.bestLineUci;
   if (isMate) {
     const max = Math.min(line.length, 5);

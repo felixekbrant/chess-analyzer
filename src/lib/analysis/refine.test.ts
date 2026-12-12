@@ -48,7 +48,29 @@ describe('asGoodAs', () => {
     };
     return { evaluate, count: () => searches };
   };
-  const ask = { fen, uci: 'f1c4', bestUci: 'g1f3', tolerance: 3 };
+  const ask = { fen, uci: 'f1c4', bestUci: 'g1f3' };
+
+  it('rechecks 25.dxe5 rather than accepting a 4.4 point drop in Retry', async () => {
+    const position = '1k1r3r/1bpn1pb1/pp1p2p1/4p3/PP1PPN2/2P1BP2/3N3P/2K1R2R w - - 0 25';
+    const scores = [-203, -108];
+    const good = await asGoodAs({ fen: position, uci: 'd4e5', bestUci: 'f4d3', promised: 43.00444 }, async (f) => ({
+      fen: f, depth: 14, lines: [{ score: { kind: 'cp', v: scores.shift()! }, pv: [] }],
+    }));
+    expect(scores).toHaveLength(0);
+    expect(good).toBe(false);
+  });
+
+  it('allows three points from Black’s perspective and requires an actual forced mate for mate exercises', async () => {
+    const black = { fen: fen.replace(' w ', ' b '), uci: 'f8c5', bestUci: 'g8f6', promised: 53 };
+    const e = engine(0, 0);
+    expect(await asGoodAs(black, e.evaluate)).toBe(true);
+    expect(e.count()).toBe(1);
+    const mate = { ...black, promised: 100, requireMate: true };
+    expect(await asGoodAs(mate, engine(-2000, -2000).evaluate)).toBe(false);
+    const check = (v: number) => asGoodAs(mate, async (f) => ({ fen: f, depth: 14, lines: [{ score: { kind: 'mate', v }, pv: [] }] }));
+    expect(await check(-3)).toBe(true);
+    expect(await check(3)).toBe(false);
+  });
 
   it('accepts a move better than the stored best when the stored number was too high', async () => {
     // Stored: 62%. Both moves really give about half of that lead; yours is the better one.

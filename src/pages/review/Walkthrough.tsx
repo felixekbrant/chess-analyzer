@@ -11,6 +11,7 @@ import { hideBestMove } from '../../lib/review/hideBest';
 import { hintText } from '../../lib/training/hint';
 import { moveIdea, moveIdeaSan } from '../../lib/analysis/explain';
 import { asGoodAs, betterLine, saveBetterLine } from '../../lib/analysis/refine';
+import { mateFor } from '../../lib/training/puzzles';
 import { toast } from '../../lib/toast';
 import { findRepeat, kindText, type Repeat } from '../../lib/training/repeats';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -366,7 +367,10 @@ export function Walkthrough({ game, analysis, parsed, initialPly, keyOnly: keyOn
     let ok: boolean;
     if (uci === m.bestUci) ok = true;
     else if (uci === m.uci) ok = false;
-    else ok = await asGoodAs({ fen: m.fenBefore, uci, bestUci: m.bestUci, promised: m.winBefore, tolerance: 5 }, (f) => evaluateOnce(f, 14));
+    else {
+      const requireMate = mateFor(m.evalBefore, m.color);
+      ok = await asGoodAs({ fen: m.fenBefore, uci, bestUci: m.bestUci, promised: m.winBefore, requireMate }, evaluateOnce);
+    }
     feel(ok ? 'right' : 'wrong');
     setRetry((r) =>
       r && r.move === m ? { ...r, attemptUci: uci, state: ok ? 'right' : 'wrong', wrongUci: ok ? r.wrongUci : uci, tries: (r.tries ?? 0) + 1 } : r,
@@ -910,7 +914,7 @@ function Coach({
                   ? 'Checking your move…'
                   : retry.state === 'shown'
                     ? `The best move was ${m.bestSan}.`
-                    : `Find a better move than ${moveLabel(m)}.`}
+                    : `Find the best move instead of ${moveLabel(m)}.`}
           </p>
           <button className="icon-btn !min-w-8 !min-h-8 -m-1" onClick={onExitRetry} aria-label="Stop retrying">
             <Icon name="close" size={16} />

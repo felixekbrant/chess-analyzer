@@ -715,13 +715,7 @@ function PuzzleView({
     setAttempt({ fen: after, uci });
     setState('checking');
     setNote('');
-    // Another move that keeps the win is fine too, at any step of a longer puzzle (it then ends
-    // there), except in a mating puzzle, where the point is the mate.
-    const othersCount = puzzle.solutionUci.length === 1 || puzzle.stake?.mate !== 'missed';
-    (othersCount
-      ? asGoodAs({ fen: fenRef.current, uci, bestUci: expected, promised: puzzle.bestWin, tolerance: 3 }, (f) => evaluateOnce(f, 14))
-      : Promise.resolve(false)
-    )
+    asGoodAs({ fen: fenRef.current, uci, bestUci: expected, promised: puzzle.bestWin, requireMate: puzzle.stake?.mate === 'missed' }, evaluateOnce)
       .then((good) => {
         if (good) {
           setAttempt(null);

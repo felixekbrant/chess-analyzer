@@ -140,7 +140,7 @@ test('game review: summary, walkthrough and the line viewer', async ({ page }) =
   await reviewOption(page, 'Best moves');
   await expect(arrows).toHaveCount(0);
   await page.getByRole('button', { name: 'Find a better move' }).filter({ visible: true }).click();
-  await expect(page.getByText(/^Find a better move than /).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText(/^Find the best move instead of /).filter({ visible: true })).toBeVisible();
   // The first hint says what to look for, in words.
   await page.getByRole('button', { name: 'Hint' }).filter({ visible: true }).click();
   await expect(page.getByText(/(Look for|No capture or check|There is a checkmate)/).filter({ visible: true })).toBeVisible();
